@@ -42,7 +42,7 @@ dsh plugin --profile <profile> add /path/to/dsh-keelwatch
 https://kute.github.io/dsh-keelwatch/index.json
 ```
 
-Requires `engines.dsh: >=0.2.1-0 <0.3.0-0` (covers DSH 0.2.1.x / 0.2.2.x), Node `>=22.19`, all platforms.
+Requires `engines.dsh: >=0.3.0-rc.2 <0.4.0-0` (covers DSH 0.3.x), Node `>=22.19`, all platforms. DSH 0.2.x users should stay on keelwatch 0.4.3.
 
 ## Configuration
 

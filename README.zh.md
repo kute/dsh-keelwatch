@@ -288,7 +288,7 @@ https://kute.github.io/dsh-keelwatch/index.json
 
 之后就能在「发现」里看到 Keelwatch，并从索引指向的 commit 安装。
 
-要求 `engines.dsh: >=0.2.1-0 <0.3.0-0`（覆盖 DSH 0.2.1.x / 0.2.2.x），Node `>=22.19`，全平台。
+要求 `engines.dsh: >=0.3.0-rc.2 <0.4.0-0`（覆盖 DSH 0.3.x），Node `>=22.19`，全平台。DSH 0.2.x 用户请继续使用 keelwatch 0.4.3。
 
 ## 七、它不做什么
 

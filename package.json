@@ -1,6 +1,6 @@
 {
   "name": "@kutebai/dsh-keelwatch",
-  "version": "0.4.3",
+  "version": "0.5.0",
   "type": "module",
   "description": "DSH plugin ecosystem operations layer: dependency drift radar, failure brake, and token/latency attribution",
   "keywords": [
@@ -36,7 +36,7 @@
     "README.zh.md"
   ],
   "engines": {
-    "dsh": ">=0.2.1-0 <0.3.0-0",
+    "dsh": ">=0.3.0-rc.2 <0.4.0-0",
     "node": ">=22.19"
   },
   "scripts": {
@@ -52,9 +52,9 @@
     "@deepseek-ai/schemastery": "^3.18.0"
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "~4.0.5",
-    "@deepseek-ai/dsh-plugin-market-index": "0.2.1-alpha.4",
-    "@deepseek-ai/schemastery": "^3.18.5",
+    "@deepseek-ai/cordis": "~4.2.1",
+    "@deepseek-ai/dsh-plugin-market-index": "0.3.0-rc.2",
+    "@deepseek-ai/schemastery": "^3.20.1",
     "@types/node": "^22.10.0",
     "typescript": "^5.7.0"
   },

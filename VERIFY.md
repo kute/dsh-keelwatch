@@ -44,9 +44,9 @@ dsh plugin --profile keelwatch-verify add ~/dsh-keelwatch
 
 预期：`+ @kutebai/dsh-keelwatch link:/...`，且**不出现** `installation rejected`。
 
-> 若出现 `incompatible with dsh 0.2.1-rc.5`，说明 `engines.dsh` 写错了。正确形式是
-> `>=0.2.1-0 <0.3.0-0`：宿主用 `semver.satisfies(v, range, { includePrerelease: true })`
-> 判断，而以 release 为锚（`>=0.2.1`）时永远不包含它自己的 `rc`。
+> 若出现 `incompatible-version`（例如 `engines.dsh rejects 0.2.1-rc.5`），说明 `engines.dsh` 写错了。
+> 当前正确形式是 `>=0.3.0-rc.2 <0.4.0-0`：宿主用 `semver.satisfies(v, range, { includePrerelease: true })`
+> 判断，而下界必须带 prerelease 后缀（`>=0.3.0` 不会包含 `0.3.0-rc.2`）。
 
 ## 3. 静态检查（不启动进程）
 
