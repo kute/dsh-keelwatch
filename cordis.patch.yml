@@ -8,7 +8,7 @@
     - id: keelwatch
       name: '@kutebai/dsh-keelwatch'
       config:
-        # Off by default: only record and warn, never intercept a call.
+        # Off by default. Enable with action: log to observe without blocking.
         failureBrake:
           enabled: false
           action: log

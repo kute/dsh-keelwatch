@@ -14,10 +14,33 @@ export interface WarnSink {
 export interface ToolExecutionLike {
   readonly name: string
   readonly callId?: string
+  readonly agent?: { id?: string; session?: { id?: string } }
+  readonly rootCallId?: string
+  readonly parent?: unknown
 }
 
 export interface PostToolResultLike {
   readonly isError?: boolean
+  readonly error?: { info?: { code?: string } }
+}
+
+export function service<T>(host: KeelwatchHost, name: string): T | undefined {
+  try {
+    return (host.reflect?.get(name) ?? host.get?.(name)) as T | undefined
+  } catch { return undefined }
+}
+
+/** Timers are lifecycle scoped. Static timer injection cannot span Cordis 4.2 and 4.3. */
+export function timers(host: KeelwatchHost): NonNullable<KeelwatchHost['timer']> {
+  const timer = service<KeelwatchHost['timer']>(host, 'std:timer') ?? service<KeelwatchHost['timer']>(host, 'timer')
+  if (timer?.interval) return timer
+  try { if (host.timer?.interval) return host.timer } catch { /* un-injected */ }
+  function schedule(fn: () => void, ms: number, repeat: boolean) {
+    const handle = (repeat ? setInterval : setTimeout)(fn, ms).unref()
+    host.effect?.(() => () => clearTimeout(handle))
+    return handle
+  }
+  return { interval: (fn, ms) => schedule(fn, ms, true), timeout: (fn, ms) => schedule(fn, ms, false) }
 }
 
 /** The around-dispatch waterfall result; opaque to this plugin. */

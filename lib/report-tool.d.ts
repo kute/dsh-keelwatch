@@ -15,7 +15,13 @@ import type { CostLedger } from './cost-attribution.js';
 import type { FailureBrake } from './failure-brake.js';
 import type { KeelwatchHost } from './host.js';
 import { type TokenAttribution } from './token-attribution.js';
+import type { DriftReport } from './drift-radar.js';
+import { type Recorder } from './continuity.js';
+import type { HistoryLog } from './history.js';
 export interface ReportDeps {
+    readonly recorder?: Recorder;
+    readonly scan?: () => Promise<DriftReport>;
+    readonly history?: HistoryLog;
     readonly host: KeelwatchHost;
     /** Tool registry handed over by the host; preferred over probing `host.tools`. */
     readonly registry?: unknown;

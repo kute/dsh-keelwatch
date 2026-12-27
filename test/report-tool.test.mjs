@@ -8,6 +8,9 @@ import { buildStatusReport, registerReportTool } from '../lib/report-tool.js'
 import { apply } from '../lib/index.js'
 import { FailureBrake } from '../lib/failure-brake.js'
 import { CostLedger } from '../lib/cost-attribution.js'
+import { sessionKey } from '../lib/profile.js'
+import { TokenAttribution } from '../lib/token-attribution.js'
+import { collectStatus } from '../lib/dashboard.js'
 
 function withTempHome(fn) {
   return async () => {
@@ -30,7 +33,7 @@ const baseHost = (extra = {}) => ({
   ...extra,
 })
 
-test('the status report covers all four sections without throwing', withTempHome(async () => {
+test('the status report covers all six sections without throwing', withTempHome(async () => {
   const ledger = new CostLedger()
   ledger.record('bash', 12, false)
   const brake = new FailureBrake({ ...DEFAULTS.failureBrake, enabled: true, action: 'brake', maxConsecutiveErrors: 2 })
@@ -56,6 +59,33 @@ test('the status report covers all four sections without throwing', withTempHome
   assert.match(report, /\[6\] Conclusion 结论/)
 }))
 
+test('token reports and the dashboard use the same session pseudonym as the runtime snapshot', async () => {
+  const id = 'private-session-name'
+  const tokens = new TokenAttribution()
+  tokens.observe({ id }, { seq: 1, data: { source: { kind: 'user' }, content: 'private-message' } })
+  const meter = { measure: () => ({ nodes: [{ seq: 1, tokens: 10 }], surfaceTokens: 10, totalTokens: 10 }) }
+  const deps = {
+    host: baseHost({ reflect: { get: key => key === 'tokenMeter' ? meter : undefined } }),
+    tokens, driftConfig: { ...DEFAULTS.driftRadar, enabled: false }, costConfig: DEFAULTS.costAttribution,
+    brakeConfig: DEFAULTS.failureBrake, refreshSeconds: 30,
+  }
+  const report = await buildStatusReport(deps)
+  const status = await collectStatus(deps)
+  assert.equal(status.tokens[0].session, sessionKey(id))
+  assert.ok(report.includes(sessionKey(id)))
+  assert.doesNotMatch(report + JSON.stringify(status), /private-session-name|private-message/)
+})
+
+test('partial scan coverage stays visible alongside low-severity findings', async () => {
+  const manager = { listBundles: () => [{ name: 'pkg' }] }
+  const report = await buildStatusReport({
+    host: baseHost({ reflect: { get: key => key === 'pluginManager' ? manager : undefined } }),
+    driftConfig: DEFAULTS.driftRadar, costConfig: DEFAULTS.costAttribution,
+    scan: async () => ({ bundlesScanned: 1, findings: [{ level: 'minor', message: 'update' }], skipped: [{}] }),
+  })
+  assert.match(report, /incomplete · 证据不足/)
+})
+
 test('a disabled brake and ledger are reported as such, not omitted', withTempHome(async () => {
   const report = await buildStatusReport({
     host: baseHost({ reflect: { get: () => undefined } }),
@@ -64,7 +94,8 @@ test('a disabled brake and ledger are reported as such, not omitted', withTempHo
   })
   assert.match(report, /disabled in configuration · 配置中未启用/)
   assert.match(report, /not recorded \(cost attribution disabled\)/)
-  assert.match(report, /No broken bundles, no drift, nothing braking/)
+  assert.match(report, /incomplete · 证据不足/)
+  assert.doesNotMatch(report, /all checks clean/)
 }))
 
 test('the tool refuses a disable without a bundle name instead of guessing', withTempHome(async () => {
@@ -98,6 +129,7 @@ test('apply persists brake state through the host timer and flushes on unload', 
   const intervals = []
   const disposers = []
   const host = {
+    reflect: { get: name => name === 'profileContext' ? { home, name: 'web' } : undefined },
     logger: { warn: () => {}, info: () => {} },
     on: (event, listener) => {
       listeners.set(event, listener)
@@ -123,16 +155,15 @@ test('apply persists brake state through the host timer and flushes on unload', 
     failureBrake: { ...DEFAULTS.failureBrake, enabled: true, action: 'brake', maxConsecutiveErrors: 2 },
   })
 
-  const post = listeners.get('tools/post-execute')
+  const post = listeners.get('tools/result')
   await post({ name: 'bash' }, { isError: true }, async () => ({ isError: true }))
   await post({ name: 'bash' }, { isError: true }, async () => ({ isError: true }))
 
   // Nothing is written until the periodic saver runs.
-  assert.equal(existsSync(join(home, 'keelwatch', 'brake.json')), false)
+  assert.equal(existsSync(join(home, 'keelwatch', 'profiles', 'web', 'brake.json')), false)
   assert.equal(intervals.length, 1)
-  intervals[0]()
-  await new Promise((resolve) => setTimeout(resolve, 100))
-  assert.equal(existsSync(join(home, 'keelwatch', 'brake.json')), true)
+  await intervals[0]()
+  assert.equal(existsSync(join(home, 'keelwatch', 'profiles', 'web', 'brake.json')), true)
 
   // Unload flush must not throw.
   for (const dispose of disposers) dispose()

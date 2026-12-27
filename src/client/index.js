@@ -8,9 +8,7 @@
  * module table, so nothing is vendored.
  *
  * Data path: `GET/POST /keelwatch/config` served by the host half. The host
- * writes through `ctx.configEditor`, so saving from this page is the same
- * operation as editing the profile patch by hand — the Loader then reloads the
- * row and the new values take effect.
+ * updates the managed row in the profile patch and the Loader reloads it.
  */
 window.__ModuleLoader__.load({
   id: '@kutebai/dsh-keelwatch',
@@ -25,8 +23,7 @@ window.__ModuleLoader__.load({
     const inject = ['slots']
 
     const ENDPOINT = '/keelwatch/config'
-/** The GUI token lives in the page URL; our routes verify it. */
-const TOKEN_QUERY = window.location.search || ''
+    const TOKEN_QUERY = window.location.search || ''
     const HEADER = 'x-keelwatch-config'
 
     const text = {
@@ -46,7 +43,8 @@ const TOKEN_QUERY = window.location.search || ''
       levelInfo: '提示',
       levelWarn: '注意',
       levelError: '故障',
-      unmanaged: '该 profile 尚未有针对本插件的 patch 行；保存后会创建一行并接管配置。',
+      unmanaged: '保存后会将配置写入本插件的 profile 补丁行。',
+      manual: '此配置由手写 YAML 管理，页面仅展示当前生效的值。请直接编辑上方文件。',
       drift: '漂移雷达（Drift Radar）',
       brake: '失败刹车（Failure Brake）',
       cost: '成本归因（Cost Attribution）',
@@ -138,6 +136,7 @@ const TOKEN_QUERY = window.location.search || ''
       const [busy, setBusy] = React.useState(false)
       const [documentPath, setDocumentPath] = React.useState(null)
       const [managed, setManaged] = React.useState(true)
+      const [editable, setEditable] = React.useState(true)
       const [backupPath, setBackupPath] = React.useState(null)
       const [history, setHistory] = React.useState([])
       const [historyError, setHistoryError] = React.useState(null)
@@ -152,6 +151,7 @@ const TOKEN_QUERY = window.location.search || ''
               setConfig(payload.config)
               setDocumentPath(payload.documentPath || null)
               setManaged(payload.managed !== false)
+              setEditable(payload.editable !== false)
             } else {
               setError(`${text.loadFailed}: ${payload.reason}`)
             }
@@ -174,7 +174,7 @@ const TOKEN_QUERY = window.location.search || ''
         }
       }, [])
 
-      if (error !== null) return h('div', { style: styles.error }, error)
+      if (error !== null && config === null) return h('div', { style: styles.error }, error)
       if (config === null) return h('div', { style: styles.status }, '…')
 
       const save = () => {
@@ -189,6 +189,7 @@ const TOKEN_QUERY = window.location.search || ''
           .then(readJson)
           .then((payload) => {
             if (payload.ok) {
+              setConfig(payload.config)
               setManaged(true)
               setBackupPath(payload.backupPath || null)
               setStatus(text.reloading)
@@ -249,8 +250,9 @@ const TOKEN_QUERY = window.location.search || ''
                 ),
               ),
         ),
-        managed ? null : h('div', { style: styles.hint }, text.unmanaged),
+        !editable ? h('div', { style: styles.hint }, text.manual) : managed ? null : h('div', { style: styles.hint }, text.unmanaged),
         backupPath === null ? null : h('div', { style: styles.hint }, `backup: ${backupPath}`),
+        h('fieldset', { disabled: !editable || busy, style: { ...styles.wrapper, border: 0, padding: 0, margin: 0, minWidth: 0 } },
         h(
           'div',
           { style: styles.card },
@@ -281,12 +283,16 @@ const TOKEN_QUERY = window.location.search || ''
           field(text.threshold, numberInput(brake.maxConsecutiveErrors, (e) => setConfig(update(config, 'failureBrake', 'maxConsecutiveErrors', Number(e.target.value))), { min: 2, max: 100 })),
           field(text.cooldown, numberInput(brake.cooldownMinutes, (e) => setConfig(update(config, 'failureBrake', 'cooldownMinutes', Number(e.target.value))), { min: 1, max: 1440 })),
           field(text.neverBrake, textInput(brake.neverBrake.join(', '), (e) => setConfig(update(config, 'failureBrake', 'neverBrake', splitList(e.target.value))))),
+          ...[['windowSize', '滑动窗口（0 关闭）', 0, 200], ['failurePercent', '失败率阈值 %', 10, 100], ['maxBackoff', '最大退避倍数', 1, 32]]
+            .map(([key, title, min, max]) => field(title, numberInput(brake[key], e => setConfig(update(config, 'failureBrake', key, Number(e.target.value))), { min, max }))),
         ),
         h(
           'div',
           { style: styles.card },
           h('div', { style: styles.cardTitle }, text.cost),
           field(text.enabled, checkbox(cost.enabled, (e) => setConfig(update(config, 'costAttribution', 'enabled', e.target.checked)))),
+          field('允许在内存中保留消息预览', checkbox(cost.previews, e => setConfig(update(config, 'costAttribution', 'previews', e.target.checked)))),
+          field('记录会话能力和故障时间线', checkbox(cost.captureRuntime, e => setConfig(update(config, 'costAttribution', 'captureRuntime', e.target.checked)))),
           field(text.retention, numberInput(cost.retentionDays, (e) => setConfig(update(config, 'costAttribution', 'retentionDays', Number(e.target.value))), { min: 1, max: 365 })),
           field(text.topN, numberInput(cost.topN, (e) => setConfig(update(config, 'costAttribution', 'topN', Number(e.target.value))), { min: 1, max: 100 })),
         ),
@@ -313,13 +319,15 @@ const TOKEN_QUERY = window.location.search || ''
               )
             : h('div', { style: styles.hint }, text.dashboardDisabled),
         ),
-        h(
+        ),
+        error === null ? null : h('div', { style: styles.error }, error),
+        editable && h(
           'div',
           { style: styles.actions },
           h('button', { type: 'button', style: styles.button, onClick: save, disabled: busy }, busy ? text.saving : text.save),
           status === null ? null : h('span', { style: styles.status }, status),
         ),
-        h('div', { style: styles.hint }, text.overridden),
+        editable && h('div', { style: styles.hint }, text.overridden),
       )
     }
 

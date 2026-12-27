@@ -159,14 +159,15 @@ test('an incompatible engine suggests disabling or upgrading, never editing sile
   assert.match(text, /keelwatch_report action=disable bundle=bad-bundle/)
 })
 
-test('a drifted dependency suggests the lowest version its own range admits', () => {
+test('a drifted dependency names the range without recommending a global override', () => {
   const text = suggestionForFinding({
     kind: 'dependency-drift',
     declared: '~3.18.4',
     latest: '3.19.0',
     packageName: 'some-bundle',
   })
-  assert.match(text, /"@deepseek-ai\/\*": "3\.18\.4"/)
+  assert.match(text, /~3\.18\.4/)
+  assert.doesNotMatch(text, /@deepseek-ai\/\*/)
   assert.match(text, /upgrade some-bundle/)
 })
 

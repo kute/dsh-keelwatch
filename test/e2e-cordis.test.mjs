@@ -1,4 +1,5 @@
 import { test } from 'node:test'
+import './isolated-home.mjs'
 import assert from 'node:assert/strict'
 import { Context } from '@deepseek-ai/cordis'
 import * as keelwatch from '../lib/index.js'
@@ -8,7 +9,7 @@ import { DEFAULTS } from '../lib/config.js'
  * End-to-end against a real Cordis context.
  *
  * The other suites drive `apply()` with a hand-written host; this one lets the
- * framework itself resolve `inject = ['timer','tools']`, mount the plugin and
+ * framework itself resolve `inject = ['tools']`, mount the plugin and
  * dispatch the waterfalls. That is the part mocks cannot prove: a wrong inject
  * name or a throwing registration passes every mock and fails only here.
  */
@@ -60,7 +61,7 @@ async function mount(runtime, overrides = {}) {
 
 /** One settled tool call through the real waterfall chain. */
 async function settled(app, name, result) {
-  return app.waterfall('tools/post-execute', { name }, result, async () => result)
+  return app.emit('tools/result', { name }, Object.freeze(result))
 }
 
 async function pre(app, name) {
@@ -118,13 +119,8 @@ test('without the tools service the plugin never activates', async () => {
   assert.deepEqual(runtime.registered, [])
 })
 
-test('a profile without a timer does not activate the plugin', async () => {
-  // `timer` is a static inject, so the plugin waits for it. That is safe because
-  // dsh-base mounts @deepseek-ai/cordis-plugin-timer itself (id `timer`), so
-  // every profile built on base — web, headless, sdk — provides it. A profile
-  // that removed it would simply not get keelwatch, which is the honest outcome
-  // of declaring a dependency rather than silently degrading.
+test('a profile without the legacy timer still activates the report', async () => {
   const runtime = makeRuntime({ timer: false })
   await mount(runtime)
-  assert.deepEqual(runtime.registered, [])
+  assert.equal(runtime.registered[0].name, 'keelwatch_report')
 })

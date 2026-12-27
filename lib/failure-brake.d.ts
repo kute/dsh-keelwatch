@@ -18,10 +18,12 @@ export interface BrakeState {
     openedAt: number | null;
     /** A single half-open probe is already in flight. */
     probeInFlight: boolean;
-    /** Code and message of the most recent countable failure. */
+    probeId?: string;
+    backoff?: number;
+    window?: boolean[];
+    /** Only the structured code is retained. */
     lastError?: {
-        code?: string;
-        message?: string;
+        code: string;
     };
 }
 export type BrakeVerdict = {
@@ -46,23 +48,23 @@ export declare function isCountableFailure(result: PostToolResultLike): boolean;
  */
 export declare class FailureBrake {
     private readonly config;
+    private readonly change?;
     private readonly states;
     /** Monotonic counter of state changes, used by the persistence layer. */
     private revision;
-    constructor(config: FailureBrakeConfig);
+    constructor(config: FailureBrakeConfig, change?: ((tool: string, action: string) => void) | undefined);
+    get mode(): import("./config.js").BrakeAction;
     /** Whether this tool is subject to braking at all. */
     covers(tool: string): boolean;
     private stateOf;
     /**
      * Record one settled call.
      *
-     * Failures are counted even when the action is `log`, so switching to
-     * `brake` reuses the history instead of starting blind.
+     * Log mode tracks hypothetical cooldowns separately from enforcement.
      */
     observe(tool: string, isError: boolean, now?: number, error?: {
         code?: string;
-        message?: string;
-    }): void;
+    }, key?: string, callId?: string): void;
     private cooldownMs;
     /**
      * Decide one dispatch.
@@ -70,7 +72,7 @@ export declare class FailureBrake {
      * While open, every call is denied. Once the cooldown elapsed, exactly one
      * probe is admitted; if that probe fails, `observe` re-opens the brake.
      */
-    check(tool: string, now?: number): BrakeVerdict;
+    check(tool: string, now?: number, key?: string, callId?: string): BrakeVerdict;
     private denyReason;
     /** Monotonic count of observed calls; the persist layer compares it. */
     getRevision(): number;
@@ -80,6 +82,12 @@ export declare class FailureBrake {
     restore(snapshot: Readonly<Record<string, BrakeState>>): void;
     /** Test/report hook: tools currently braking. */
     openTools(now?: number): string[];
+    cooldowns(now?: number): {
+        key: string;
+        until: number;
+        probe: boolean;
+        mode: import("./config.js").BrakeAction;
+    }[];
 }
 /**
  * Turn an error code into one actionable next step.
@@ -91,11 +99,11 @@ export declare class FailureBrake {
  */
 export declare function suggestionFor(code: string | undefined): string;
 /**
- * Wire the brake into the two host waterfalls.
+ * Gate dispatch and observe only the final, frozen result.
  *
  * `tools/pre-execute` denies with a structured reason (the model reads it and
- * moves on, the turn continues) and `tools/post-execute` does the accounting.
+ * moves on, the turn continues) and `tools/result` does the accounting.
  * Every listener body is guarded: an exception inside a monitor must never
  * become a tool failure.
  */
-export declare function installFailureBrake(host: KeelwatchHost, config: FailureBrakeConfig): FailureBrake;
+export declare function installFailureBrake(host: KeelwatchHost, config: FailureBrakeConfig, change?: (tool: string, action: string) => void): FailureBrake;

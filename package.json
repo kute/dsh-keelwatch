@@ -1,8 +1,11 @@
 {
   "name": "@kutebai/dsh-keelwatch",
-  "version": "0.5.0",
+  "version": "2.0.0",
   "type": "module",
-  "description": "DSH plugin ecosystem operations layer: dependency drift radar, failure brake, and token/latency attribution",
+  "description": "DSH plugin reliability: session continuity, upgrade rehearsal, incident traces, failure protection and offline recovery",
+  "bin": {
+    "keelwatch": "lib/cli.js"
+  },
   "keywords": [
     "dsh",
     "dsh-plugin",
@@ -36,13 +39,16 @@
     "README.zh.md"
   ],
   "engines": {
-    "dsh": ">=0.3.0-rc.2 <0.4.0-0",
+    "dsh": ">=0.3.0-rc.2 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0",
     "node": ">=22.19"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/build-client.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --test test/*.test.mjs",
+    "verify:host": "node scripts/verify-host.mjs",
+    "verify:web": "node scripts/verify-web.mjs",
+    "measure": "node scripts/measure.mjs",
     "prepublishOnly": "npm run build && npm test",
     "market": "node scripts/market-index.mjs",
     "market:check": "node scripts/market-index.mjs --check"
@@ -51,11 +57,17 @@
     "@deepseek-ai/cordis": "^4.0.0",
     "@deepseek-ai/schemastery": "^3.18.0"
   },
+  "dependencies": {
+    "semver": "^7.8.6",
+    "yaml": "^2.9.1"
+  },
   "devDependencies": {
+    "@types/semver": "^7.8.0",
     "@deepseek-ai/cordis": "~4.2.1",
     "@deepseek-ai/dsh-plugin-market-index": "0.3.0-rc.2",
     "@deepseek-ai/schemastery": "^3.20.1",
     "@types/node": "^22.10.0",
+    "playwright-core": "^1.66.1",
     "typescript": "^5.7.0"
   },
   "dsh": {

@@ -19,8 +19,14 @@ import { disableBundle, readHealth, type HealthSnapshot } from './plugin-health.
 import { scanDrift } from './drift-radar.js'
 import { formatTokenUsage, type TokenAttribution, type TokenMeterLike, type TokenUsage } from './token-attribution.js'
 import type { DriftReport } from './drift-radar.js'
+import { continuity, impact, incidents, type Recorder } from './continuity.js'
+import type { HistoryLog } from './history.js'
+import { sessionKey } from './profile.js'
 
 export interface ReportDeps {
+  readonly recorder?: Recorder
+  readonly scan?: () => Promise<DriftReport>
+  readonly history?: HistoryLog
   readonly host: KeelwatchHost
   /** Tool registry handed over by the host; preferred over probing `host.tools`. */
   readonly registry?: unknown
@@ -50,9 +56,9 @@ function heading(index: number, title: string): string {
 async function bundlesSection(deps: ReportDeps): Promise<{ section: Section; problems: number }> {
   try {
     const health: HealthSnapshot = await readHealth(deps.host)
-    if (!health.available) {
+    if (!health.available || health.scanned === 0) {
       return {
-        problems: 0,
+        problems: -1,
         section: section(
           'Bundles 插件包',
           ['bundle management unavailable in this profile 本 profile 未提供插件管理服务'],
@@ -67,8 +73,8 @@ async function bundlesSection(deps: ReportDeps): Promise<{ section: Section; pro
         section: section(
           'Bundles 插件包',
           [`${health.scanned} bundle(s) tracked, no load errors 个插件包，无加载失败`],
-          `All ${health.scanned} bundles loaded; nothing is silently missing.`,
-          `${health.scanned} 个插件包全部加载成功，没有悄悄缺失的能力。`,
+          'No bundle load errors reported. Check session visibility separately.',
+          '未报告包加载错误。请另查会话中的工具可见性。',
         ),
       }
     }
@@ -87,7 +93,7 @@ async function bundlesSection(deps: ReportDeps): Promise<{ section: Section; pro
     }
   } catch (error) {
     return {
-      problems: 0,
+      problems: -1,
       section: section(
         'Bundles 插件包',
         [`inventory failed 读取失败 (${error instanceof Error ? error.message : String(error)})`],
@@ -100,7 +106,9 @@ async function bundlesSection(deps: ReportDeps): Promise<{ section: Section; pro
 
 async function driftSection(deps: ReportDeps): Promise<{ section: Section; report: DriftReport | null }> {
   try {
-    const report = await scanDrift(deps.driftConfig)
+    if (!deps.driftConfig.enabled) return { report: null, section: section('Dependency drift 依赖漂移',
+      ['disabled in configuration · 配置中未启用'], 'Scan disabled.', '未执行扫描。') }
+    const report = await (deps.scan?.() ?? scanDrift(deps.driftConfig))
     const findings = report.findings
     if (findings.length === 0) {
       return {
@@ -111,8 +119,8 @@ async function driftSection(deps: ReportDeps): Promise<{ section: Section; repor
             `${report.bundlesScanned} package(s) scanned, no findings 个包，无发现`,
             `alertLevel=${deps.driftConfig.alertLevel} · 告警级别`,
           ],
-          'Every installed package still accepts the newest upstream release of what it depends on.',
-          '所有已装包对上游最新版本仍然兼容，暂时没有"重装就会踩坑"的隐患。',
+          `No alerts in the evaluated subset. ${report.skipped.length} skipped.`,
+          `本次已评估范围内无告警。跳过 ${report.skipped.length} 项。`,
         ),
       }
     }
@@ -132,11 +140,11 @@ async function driftSection(deps: ReportDeps): Promise<{ section: Section; repor
         'Dependency drift 依赖漂移',
         lines,
         major > 0
-          ? `${major} finding(s) are major: reinstalling or upgrading now can land an incompatible version. Pin the version or wait for the plugin to update.`
-          : 'Nothing is broken today. The risk is deferred: the next reinstall or upgrade of these packages may pull a newer dependency than they were tested with.',
+          ? `${major} high-priority finding(s). Check the running host and resolved dependency versions before upgrading.`
+          : 'A newer release falls outside the declared range. Check the resolved version before upgrading.',
         major > 0
-          ? `其中 ${major} 处是大版本漂移：现在重装或升级可能装到不兼容版本，建议先固定版本或等插件作者更新。`
-          : '今天不会坏，风险是延后的：这些包下次重装或升级时，可能拉到比它测试过的新依赖。',
+          ? `其中 ${major} 处需优先检查。升级前请核对宿主和实际安装的依赖版本。`
+          : '上游新版本超出声明范围。升级前请核对实际安装的依赖版本。',
       ),
     }
   } catch (error) {
@@ -165,6 +173,8 @@ function brakeSection(deps: ReportDeps): { section: Section; braking: boolean } 
     }
   }
   const open = deps.brake.openTools()
+  if (deps.brake.mode === 'log') return { braking: false, section: section('Failure brake 失败刹车',
+    [`log only · 模拟冷却 ${deps.brake.cooldowns().length}`], 'No calls blocked.', '仅观察，不拦截调用。') }
   return {
     braking: open.length > 0,
     section: section(
@@ -249,7 +259,7 @@ function tokenSection(deps: ReportDeps): Section {
     )
   }
   const top = usages[0]
-  const lines = formatTokenUsage(usages, deps.costConfig.topN).split('\n')
+  const lines = formatTokenUsage(usages.map(u => ({ ...u, session: sessionKey(u.session) })), deps.costConfig.topN).split('\n')
 
   // Drill-down: which individual blocks are expensive, and what are they.
   try {
@@ -270,10 +280,10 @@ function tokenSection(deps: ReportDeps): Section {
     lines,
     top === undefined
       ? 'Measured per source kind, with the most expensive individual messages listed.'
-      : `${top.surfaceTokens} tokens are on the surface right now (what the next request pays); ${top.unknownTokens} of them predate keelwatch and cannot be attributed. The named kinds are what the model actually reads: tool results, its own earlier messages, and context injected by plugins.`,
+      : `The current context surface contains ${top.surfaceTokens} tokens; ${top.unknownTokens} lack a recorded source. Check provider usage for actual request counts.`,
     top === undefined
       ? '已按来源统计，并列出最贵的单条消息。'
-      : `当前表层 ${top.surfaceTokens} token（= 下一次请求要付的上下文成本）；其中 ${top.unknownTokens} 产生于 keelwatch 加载之前，无法归因。列出的来源就是模型真正读到的内容：工具结果、它自己之前的消息、以及插件注入的上下文。`,
+      : `当前表层 ${top.surfaceTokens} token；其中 ${top.unknownTokens} 缺少来源记录。实际请求用量请查看服务商返回的数据。`,
   )
 }
 
@@ -308,28 +318,22 @@ function conclude(input: { problems: number; drift: DriftReport | null; braking:
     return section(
       'Conclusion 结论',
       [`${major} major drift(s) · 处大版本漂移`],
-      'Nothing is broken now, but reinstalling or upgrading can pull an incompatible dependency. Pin the versions listed above before the next upgrade.',
-      '现在没坏，但重装或升级可能拉到不兼容依赖。下次升级前先把上面列出的版本固定住。',
+      'Check each declared range against the installed version and rehearse the upgrade.',
+      '请核对声明范围和已安装的版本，再预演升级。',
     )
   }
+  if (input.problems < 0 || !input.drift?.bundlesScanned || input.drift.skipped.length)
+    return section('Conclusion 结论', ['incomplete · 证据不足'], 'Inventory or scan coverage incomplete.', '清单或扫描不完整，无法确认健康。')
   if (minorOnly) {
     return section(
       'Conclusion 结论',
-      ['only minor drift, nothing to fix today · 仅有小版本漂移，今天无需处理'],
-      'No action needed. Keep it in mind: the next reinstall of those packages will pick the newer dependency they were not tested against.',
-      '无需处理。记一笔即可：这些包下次重装会拿到它们没测试过的新依赖。',
+      ['minor or patch drift · 小版本或补丁版本漂移'],
+      'Review the affected dependencies before the next upgrade.',
+      '下次升级前请检查受影响的依赖。',
     )
   }
-  return section(
-    'Conclusion 结论',
-    [input.braking ? 'brake active · 刹车生效中' : 'all checks clean · 各项检查正常'],
-    input.braking
-      ? 'Everything loaded and nothing drifted; the brake is the only active mechanism. Check the braking list above if a tool seems unavailable.'
-      : 'No broken bundles, no drift, nothing braking. Nothing to do.',
-    input.braking
-      ? '加载正常、没有漂移；当前只有刹车在起作用。如果某个工具突然不可用，看上面"正在刹车"的列表。'
-      : '没有加载失败、没有漂移、没有工具被刹车。不需要做任何事。',
-  )
+  return section('Conclusion 结论', [input.braking ? 'brake active · 刹车生效中' : 'No inventory alerts · 清单无告警'],
+    'Check actual session capabilities with action sessions.', '使用 sessions 检查实际会话能力。')
 }
 
 function render(sections: readonly Section[]): string {
@@ -358,7 +362,13 @@ export async function buildStatusReport(deps: ReportDeps): Promise<string> {
   const tokens = tokenSection(deps)
   const conclusion = conclude({ problems: bundles.problems, drift: drift.report, braking: brake.braking })
 
-  return render([bundles.section, drift.section, brake.section, timing, tokens, conclusion])
+  const report = render([bundles.section, drift.section, brake.section, timing, tokens, conclusion])
+  if (!deps.recorder) return report
+  const snapshot = await deps.recorder.refresh()
+  const gaps = continuity(snapshot).filter(s => s.changes.length)
+  const pending = snapshot.rows?.filter(r => ['pending', 'failed'].includes(r.phase))
+  return report + `\nRuntime 运行诊断 · ${snapshot.profile} · ${snapshot.dsh ?? '?'}\n` +
+    `pending/failed 行: ${pending?.length ?? '?'} · 会话差异/未知: ${gaps.length} · 近期异常组: ${incidents(snapshot.events).length}`
 }
 
 /** Register the tool when the profile exposes a tool registry. */
@@ -380,12 +390,13 @@ export function registerReportTool(deps: ReportDeps): boolean {
     description:
       'Report DSH plugin ecosystem health: bundles that failed to load, dependency drift, the failure brake state, ' +
       'per-tool latency, and token cost per source. Returns a bilingual (EN/ZH) reading for every section plus one ' +
-      'conclusion. Use action "disable" with an exact bundle name only when the user asks to turn a broken bundle off.',
+      'conclusion. Use "sessions" for tool changes, "capabilities" for inventory, "incidents" for recent errors, ' +
+      'or "impact" with a bundle name. Use "disable" only when the user asks to turn a bundle off.',
     parameters: {
       type: 'object',
       properties: {
-        action: { type: 'string', description: 'Either "status" (default) or "disable".' },
-        bundle: { type: 'string', description: 'Exact bundle name to disable; required when action is "disable".' },
+        action: { type: 'string', enum: ['status', 'disable', 'impact', 'sessions', 'incidents', 'capabilities'] },
+        bundle: { type: 'string', description: 'Exact bundle name, required for "impact" and "disable".' },
       },
       additionalProperties: false,
     },
@@ -396,17 +407,27 @@ export function registerReportTool(deps: ReportDeps): boolean {
     async execute(args: unknown) {
       const input = (args ?? {}) as { action?: unknown; bundle?: unknown }
       const action = typeof input.action === 'string' && input.action !== '' ? input.action : 'status'
+      if (['impact', 'sessions', 'incidents', 'capabilities'].includes(action)) {
+        if (!deps.recorder) return 'Runtime observations disabled'
+        const snapshot = await deps.recorder.refresh()
+        if (action === 'impact') return typeof input.bundle === 'string' && input.bundle.trim() ? JSON.stringify(impact(snapshot, input.bundle.trim())) : 'impact needs a bundle name'
+        if (action === 'incidents') return JSON.stringify(incidents(snapshot.events).slice(0, 5))
+        if (action === 'sessions') return JSON.stringify(continuity(snapshot).slice(-10))
+        return JSON.stringify({ tools: snapshot.tools && Object.keys(snapshot.tools), owners: snapshot.owners,
+          rows: snapshot.rows?.filter(r => r.phase !== 'active' && r.phase !== 'disabled') })
+      }
 
       if (action === 'disable') {
         if (typeof input.bundle !== 'string' || input.bundle.trim() === '') {
           return 'keelwatch: action "disable" needs a bundle name, for example { "action": "disable", "bundle": "@kutebai/dsh-keelwatch" }'
         }
         const outcome = await disableBundle(deps.host, input.bundle.trim())
+        void deps.history?.append({ kind: 'config', level: outcome.ok ? 'info' : 'warn', en: `Disable: ${outcome.ok}`, zh: `禁用操作：${outcome.ok}` })
         return `keelwatch: ${outcome.message}`
       }
 
       if (action !== 'status') {
-        return `keelwatch: unknown action "${action}"; use "status" or "disable"`
+        return `keelwatch: unknown action "${action}"; use status, capabilities, sessions, incidents, impact, or disable`
       }
       return buildStatusReport(deps)
     },

@@ -24,6 +24,10 @@ export interface DriftRadarConfig {
     requestTimeoutMs: number;
 }
 export interface FailureBrakeConfig {
+    windowSize: number;
+    failurePercent: number;
+    maxBackoff: number;
+    thresholds: Record<string, number>;
     /** Master switch; off means no accounting at all. */
     enabled: boolean;
     /** `log` records and warns, `brake` denies calls once the state machine opens. */
@@ -40,6 +44,8 @@ export interface FailureBrakeConfig {
     neverBrake: string[];
 }
 export interface CostAttributionConfig {
+    previews: boolean;
+    captureRuntime: boolean;
     /** Master switch. */
     enabled: boolean;
     /** Days of local JSONL records to keep. */

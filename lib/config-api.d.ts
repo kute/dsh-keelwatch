@@ -3,6 +3,7 @@ import { type KeelwatchHost } from './host.js';
 import type { HistoryLog } from './history.js';
 export interface ConfigApiDeps {
     readonly host: KeelwatchHost;
+    readonly activeConfig?: ConfigShape;
     /** Detection history; served at GET /keelwatch/history when present. */
     readonly history?: HistoryLog;
     /**

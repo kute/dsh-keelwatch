@@ -7,9 +7,8 @@
  *   GET  /keelwatch/config   current effective values + where they live
  *   POST /keelwatch/config   validate and persist, then let the Loader reload
  *
- * Writes go through `ctx.configEditor`, the host service whose whole job is
- * "persist through profile patches and reconcile", so this plugin never edits
- * `cordis.patch.yml` by hand and never invents a second config store.
+ * The host config editor provides the patch path. The patch writer updates
+ * the managed Keelwatch row and backs up the previous document.
  *
  * Scope is deliberately narrow: one exact path, own entry only, a fixed JSON
  * shape, and a custom header the browser only sends same-origin. A monitoring
@@ -46,6 +45,7 @@ interface ConfigEditorLike {
 
 export interface ConfigApiDeps {
   readonly host: KeelwatchHost
+  readonly activeConfig?: ConfigShape
   /** Detection history; served at GET /keelwatch/history when present. */
   readonly history?: HistoryLog
   /**
@@ -93,7 +93,7 @@ async function readBody(req: IncomingMessage): Promise<string> {
 /** Merge the bundle-layer defaults with the profile override for display. */
 export function effectiveConfig(inherited: Record<string, unknown>, override: Record<string, unknown>): ConfigShape {
   const merged = { ...DEFAULTS } as Record<string, unknown>
-  for (const group of ['driftRadar', 'failureBrake', 'costAttribution'] as const) {
+  for (const group of ['driftRadar', 'failureBrake', 'costAttribution', 'dashboard'] as const) {
     const blanket = (value: unknown): Record<string, unknown> =>
       typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {}
     const base = blanket(inherited[group])
@@ -111,7 +111,7 @@ export function effectiveConfig(inherited: Record<string, unknown>, override: Re
  * patch that would make the next start fail.
  */
 export function validateSubmitted(input: unknown): { ok: true; config: ConfigShape } | { ok: false; reason: string } {
-  if (typeof input !== 'object' || input === null) return { ok: false, reason: 'expected a JSON object' }
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) return { ok: false, reason: 'expected a JSON object' }
   try {
     // Schemastery's call signature is typed against the full shape; a submitted
     // form is intentionally partial, so it is parsed through an untyped call and
@@ -172,17 +172,13 @@ export function registerConfigApi(deps: ConfigApiDeps): boolean {
           const documentPath = patchPathOf(host)
           if (documentPath === null) return send(res, 503, { ok: false, reason: 'profile patch not resolvable' })
           const row = await readRowConfig(documentPath, ROW_ID)
-          // A managed row already carries the full shape; a missing or
-          // hand-written row falls back to the documented defaults.
-          const config =
-            row.config === null
-              ? DEFAULTS
-              : normalizeConfig({ ...(DEFAULTS as unknown as Record<string, unknown>), ...row.config } as unknown as ConfigShape)
+          const config = row.config ? effectiveConfig({}, row.config) : deps.activeConfig ?? DEFAULTS
           return send(res, 200, {
             ok: true,
             entryId: ROW_ID,
             documentPath,
             managed: row.config !== null,
+            editable: row.editable,
             config,
           })
         }
@@ -205,6 +201,7 @@ export function registerConfigApi(deps: ConfigApiDeps): boolean {
           if (documentPath === null) return send(res, 503, { ok: false, reason: 'profile patch not resolvable' })
 
           const written = await writeRowConfig(documentPath, { ...validated.config }, ROW_ID)
+          if (written.changed) void deps.history?.append({ kind: 'config', level: 'info', en: 'Profile configuration saved; verify after reload.', zh: '已保存配置，请在重载后验证。' })
           return send(res, 200, {
             ok: true,
             changed: written.changed,

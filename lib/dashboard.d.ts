@@ -3,8 +3,12 @@ import type { CostLedger } from './cost-attribution.js';
 import type { FailureBrake } from './failure-brake.js';
 import type { HistoryEntry, HistoryLog } from './history.js';
 import { type KeelwatchHost } from './host.js';
+import { scanDrift } from './drift-radar.js';
+import { type Recorder } from './continuity.js';
 import type { TokenAttribution } from './token-attribution.js';
 export interface DashboardDeps {
+    readonly recorder?: Recorder;
+    readonly scan?: () => ReturnType<typeof scanDrift>;
     readonly host: KeelwatchHost;
     /** Injected webserver; falls back to `ctx.reflect` when omitted. */
     readonly webServer?: unknown;
@@ -19,6 +23,7 @@ export interface DashboardDeps {
     readonly documentPath?: string;
 }
 export interface StatusPayload {
+    readonly runtime?: ReturnType<typeof runtimeView>;
     readonly generatedAt: number;
     readonly bundles: {
         available: boolean;
@@ -85,6 +90,87 @@ export interface StatusPayload {
  * Each block degrades on its own: a registry outage must not blank the bundle
  * list that explains why a capability is missing.
  */
+declare function runtimeView(deps: DashboardDeps): {
+    checks: {
+        id: string;
+        preset: string | undefined;
+        parent: string | undefined;
+        model: string | undefined;
+        scope: string;
+        changes: {
+            calls: number;
+            name: string;
+            state: string;
+        }[];
+        verified: boolean;
+    }[];
+    incidents: {
+        key: string;
+        count: number;
+        first: number;
+        last: number;
+        context: import("./continuity.js").Observation[];
+    }[];
+    simulation: {
+        denied: number;
+        successes: number;
+    };
+    cooldowns: {
+        key: string;
+        until: number;
+        probe: boolean;
+        mode: import("./config.js").BrakeAction;
+    }[];
+    bundles?: {
+        name: string;
+        version?: string;
+        selected: boolean;
+        error: boolean;
+        rows: string[];
+    }[];
+    rows?: {
+        id: string;
+        module: string;
+        phase: string;
+    }[];
+    presets?: {
+        id: string;
+        broken: boolean;
+        modules: string[];
+    }[];
+    tools?: import("./continuity.js").Catalog;
+    owners: Record<string, string>;
+    format: 1;
+    profile: string;
+    dsh: string | null;
+    at: number;
+    sessions: {
+        id: string;
+        at: number;
+        parent?: string;
+        model?: string;
+        preset?: string;
+        visible?: import("./continuity.js").Catalog;
+        declared?: import("./continuity.js").Catalog;
+        expected: import("./continuity.js").Catalog;
+        used: Record<string, number>;
+        requests: number;
+        measured: number;
+        input: number;
+        output: number;
+        cacheRead?: number;
+        cacheWrite?: number;
+        attempts: number;
+        retryInput: number;
+        compressions: number;
+        schemaBytes: number;
+        carriedBytes: number;
+        lastCache?: number;
+        changed?: boolean;
+        truncated?: boolean;
+    }[];
+    events: import("./continuity.js").Observation[];
+} | undefined;
 export declare function collectStatus(deps: DashboardDeps): Promise<StatusPayload>;
 /**
  * Count entries per calendar day for the last seven days.
@@ -100,3 +186,4 @@ export declare function buildTrend(entries: readonly HistoryEntry[], days?: numb
  * has no dashboard, which is not an error.
  */
 export declare function registerDashboard(deps: DashboardDeps): boolean;
+export {};

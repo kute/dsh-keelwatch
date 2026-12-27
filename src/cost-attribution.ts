@@ -13,6 +13,7 @@ import type { CostAttributionConfig } from './config.js'
 import type { KeelwatchHost, PostToolResultLike, ToolExecutionLike } from './host.js'
 
 export interface ToolTiming {
+  readonly bundle?: string
   readonly tool: string
   readonly calls: number
   readonly errors: number
@@ -33,11 +34,13 @@ const MAX_SAMPLES = 200
 
 /** Bounded in-memory ledger; the ring buffer keeps p95 honest without growth. */
 export class CostLedger {
+  constructor(private readonly owners: Record<string, string> = {}) {}
   private readonly tools = new Map<string, ToolAccumulator>()
 
   record(tool: string, durationMs: number, isError: boolean): void {
     let accumulator = this.tools.get(tool)
     if (accumulator === undefined) {
+      if (this.tools.size >= 512) this.tools.delete(this.tools.keys().next().value!)
       accumulator = { calls: 0, errors: 0, totalMs: 0, maxMs: 0, samples: [] }
       this.tools.set(tool, accumulator)
     }
@@ -56,6 +59,7 @@ export class CostLedger {
       .slice(0, limit)
       .map(([tool, accumulator]) => ({
         tool,
+        ...(Object.hasOwn(this.owners, tool) ? { bundle: this.owners[tool] } : {}),
         calls: accumulator.calls,
         errors: accumulator.errors,
         totalMs: Math.round(accumulator.totalMs),
@@ -88,22 +92,31 @@ function percentile(samples: readonly number[], ratio: number): number {
  * Errors inside the wrapper are swallowed on purpose: a monitor that can fail a
  * tool call is worse than no monitor.
  */
-export function installCostAttribution(host: KeelwatchHost, config: CostAttributionConfig): CostLedger {
-  const ledger = new CostLedger()
+export function installCostAttribution(host: KeelwatchHost, config: CostAttributionConfig,
+  onResult?: (exec: ToolExecutionLike, result: PostToolResultLike, ms?: number) => void): CostLedger {
+  const ledger = new CostLedger(config.toolToBundle)
+  const pending = new Map<unknown, number>()
+  const identity = (exec: ToolExecutionLike & { token?: symbol }) => exec.token ??
+    (exec.callId ? JSON.stringify([exec.agent?.session?.id ?? exec.agent?.id, exec.name, exec.callId]) : exec)
+
+  host.on('tools/result', (exec: ToolExecutionLike, result: PostToolResultLike) => {
+    try {
+      const key = identity(exec)
+      const ms = pending.get(key)
+      pending.delete(key)
+      if (ms !== undefined) ledger.record(exec.name, ms, result.isError === true)
+      onResult?.(exec, result, ms === undefined ? undefined : Math.round(ms))
+    } catch { /* do not affect the call */ }
+  })
 
   host.on('tools/execute', async (exec: ToolExecutionLike, next: () => Promise<PostToolResultLike>) => {
     const started = performance.now()
-    let isError = false
     try {
-      const result = await next()
-      isError = result?.isError === true
-      return result
-    } catch (error) {
-      isError = true
-      throw error
+      return await next()
     } finally {
       try {
-        ledger.record(exec.name, performance.now() - started, isError)
+        if (pending.size >= 1024) pending.delete(pending.keys().next().value)
+        pending.set(identity(exec), performance.now() - started)
       } catch (error) {
         host.logger?.warn(`keelwatch: timing record failed: ${error instanceof Error ? error.message : String(error)}`)
       }

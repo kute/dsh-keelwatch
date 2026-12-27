@@ -12,10 +12,26 @@ export interface WarnSink {
 export interface ToolExecutionLike {
     readonly name: string;
     readonly callId?: string;
+    readonly agent?: {
+        id?: string;
+        session?: {
+            id?: string;
+        };
+    };
+    readonly rootCallId?: string;
+    readonly parent?: unknown;
 }
 export interface PostToolResultLike {
     readonly isError?: boolean;
+    readonly error?: {
+        info?: {
+            code?: string;
+        };
+    };
 }
+export declare function service<T>(host: KeelwatchHost, name: string): T | undefined;
+/** Timers are lifecycle scoped. Static timer injection cannot span Cordis 4.2 and 4.3. */
+export declare function timers(host: KeelwatchHost): NonNullable<KeelwatchHost['timer']>;
 /** The around-dispatch waterfall result; opaque to this plugin. */
 export type ToolResultLike = unknown;
 /** A `PreToolDecision` the brake may return. */

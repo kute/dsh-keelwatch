@@ -12,6 +12,7 @@
 import type { FailureBrakeConfig } from './config.js'
 import { matchesPattern } from './patterns.js'
 import type { KeelwatchHost, PostToolResultLike, ToolExecutionLike } from './host.js'
+import { sessionKey } from './profile.js'
 
 export interface BrakeState {
   /** Consecutive failures since the last success. */
@@ -20,8 +21,11 @@ export interface BrakeState {
   openedAt: number | null
   /** A single half-open probe is already in flight. */
   probeInFlight: boolean
-  /** Code and message of the most recent countable failure. */
-  lastError?: { code?: string; message?: string }
+  probeId?: string
+  backoff?: number
+  window?: boolean[]
+  /** Only the structured code is retained. */
+  lastError?: { code: string }
 }
 
 export type BrakeVerdict = { deny: false; reason?: never } | { deny: true; reason: string }
@@ -48,7 +52,7 @@ export function isCountableFailure(result: PostToolResultLike): boolean {
   if (result?.isError !== true) return false
   const info = (result as { error?: { info?: { code?: unknown } } }).error?.info
   const code = info?.code
-  if (typeof code === 'string' && NON_COUNTABLE_CODES.has(code)) return false
+  if (typeof code === 'string' && (NON_COUNTABLE_CODES.has(code) || code.startsWith('ABORTED_'))) return false
   return true
 }
 
@@ -63,7 +67,9 @@ export class FailureBrake {
   /** Monotonic counter of state changes, used by the persistence layer. */
   private revision = 0
 
-  constructor(private readonly config: FailureBrakeConfig) {}
+  constructor(private readonly config: FailureBrakeConfig, private readonly change?: (tool: string, action: string) => void) {}
+
+  get mode() { return this.config.action }
 
   /** Whether this tool is subject to braking at all. */
   covers(tool: string): boolean {
@@ -78,6 +84,7 @@ export class FailureBrake {
     const existing = this.states.get(tool)
     if (existing !== undefined) return existing
     const created: BrakeState = { failures: 0, openedAt: null, probeInFlight: false }
+    if (this.states.size >= 1024) this.states.delete(this.states.keys().next().value!)
     this.states.set(tool, created)
     return created
   }
@@ -85,14 +92,37 @@ export class FailureBrake {
   /**
    * Record one settled call.
    *
-   * Failures are counted even when the action is `log`, so switching to
-   * `brake` reuses the history instead of starting blind.
+   * Log mode tracks hypothetical cooldowns separately from enforcement.
    */
-  observe(tool: string, isError: boolean, now: number = Date.now(), error?: { code?: string; message?: string }): void {
+  observe(tool: string, isError: boolean, now: number = Date.now(), error?: { code?: string }, key = tool, callId?: string): void {
     if (!this.covers(tool)) return
-    const state = this.stateOf(tool)
+    const state = this.stateOf(key)
+    // A call already in flight when the brake opened cannot act as the probe.
+    if (state.openedAt !== null && !state.probeInFlight && this.mode === 'brake') return
+    if (state.probeInFlight && state.probeId !== callId) return
+    if (error?.code && (NON_COUNTABLE_CODES.has(error.code) || error.code.startsWith('ABORTED_'))) {
+      if (error.code !== 'TOOL_COOLED_DOWN') {
+        state.probeInFlight = false
+        delete state.probeId
+      }
+      return
+    }
+    const probe = state.probeInFlight
+    state.probeInFlight = false
+    delete state.probeId
+    if (this.config.windowSize) {
+      const window = state.window ??= []
+      window.push(isError)
+      if (window.length > this.config.windowSize) window.shift()
+    }
     this.revision += 1
     if (!isError) {
+      if (state.openedAt !== null) {
+        delete state.window
+        this.change?.(key, 'recovered')
+      }
+      delete state.backoff
+      delete state.lastError
       state.failures = 0
       state.openedAt = null
       state.probeInFlight = false
@@ -100,13 +130,23 @@ export class FailureBrake {
     }
     state.failures += 1
     state.probeInFlight = false
-    if (error !== undefined) state.lastError = { ...error }
+    if (error?.code) state.lastError = { code: error.code }
+    else delete state.lastError
     if (state.openedAt !== null) {
       // A failed probe re-opens for a full cooldown.
-      state.openedAt = now
+      if (probe || this.mode === 'log') {
+        state.openedAt = now
+        if (probe) state.backoff = Math.min(this.config.maxBackoff ?? 1, 2 * (state.backoff ?? 1))
+      }
       return
     }
-    if (state.failures >= this.config.maxConsecutiveErrors) state.openedAt = now
+    const threshold = Object.hasOwn(this.config.thresholds ?? {}, tool) ? this.config.thresholds[tool]! : this.config.maxConsecutiveErrors
+    const window = state.window
+    if (state.failures >= threshold || (window && window.length === this.config.windowSize &&
+        window.filter(Boolean).length * 100 >= this.config.failurePercent * window.length)) {
+      state.openedAt = now
+      this.change?.(key, this.mode === 'log' ? 'would-brake' : 'opened')
+    }
   }
 
   private cooldownMs(): number {
@@ -119,31 +159,27 @@ export class FailureBrake {
    * While open, every call is denied. Once the cooldown elapsed, exactly one
    * probe is admitted; if that probe fails, `observe` re-opens the brake.
    */
-  check(tool: string, now: number = Date.now()): BrakeVerdict {
+  check(tool: string, now: number = Date.now(), key = tool, callId?: string): BrakeVerdict {
     if (this.config.action !== 'brake') return { deny: false }
     if (!this.covers(tool)) return { deny: false }
-    const state = this.states.get(tool)
+    const state = this.states.get(key)
     if (state === undefined || state.openedAt === null) return { deny: false }
 
-    if (now - state.openedAt < this.cooldownMs()) {
-      return { deny: true, reason: this.denyReason(tool) }
+    if (now - state.openedAt < this.cooldownMs() * (state.backoff ?? 1) || state.probeInFlight) {
+      return { deny: true, reason: this.denyReason(tool, state) }
     }
-    if (state.probeInFlight) return { deny: true, reason: this.denyReason(tool) }
     state.probeInFlight = true
+    state.probeId = callId
     return { deny: false }
   }
 
-  private denyReason(tool: string): string {
-    const state = this.states.get(tool)
-    const last = state?.lastError
-    const detail =
-      last === undefined || (last.code === undefined && last.message === undefined)
-        ? ''
-        : ` Last error: ${[last.code, last.message].filter((part) => part !== undefined && part !== '').join(' — ')}.`
+  private denyReason(tool: string, state: BrakeState): string {
+    const last = state.lastError
+    const detail = last ? ` Last error: ${last.code}.` : ''
     const suggestion = suggestionFor(last?.code)
     return (
-      `keelwatch: ${tool} failed ${this.config.maxConsecutiveErrors} times in a row and is cooling down ` +
-      `for ${this.config.cooldownMinutes} minute(s). Do not retry the same call; ${suggestion} ` +
+      `keelwatch: ${tool} reached its failure threshold and is cooling down ` +
+      `for ${this.config.cooldownMinutes * (state.backoff ?? 1)} minute(s). Do not retry the same call; ${suggestion} ` +
       `Otherwise tell the user what failed.${detail}`
     )
   }
@@ -155,25 +191,36 @@ export class FailureBrake {
 
   /** Snapshot for persistence and for the report tool. */
   snapshot(): Record<string, BrakeState> {
-    const result: Record<string, BrakeState> = {}
-    for (const [tool, state] of this.states) result[tool] = { ...state }
-    return result
+    return Object.fromEntries([...this.states].map(([tool, state]) => {
+      const { probeId, ...rest } = state
+      return [tool, { ...rest, ...(state.window && { window: [...state.window] }), probeInFlight: false }]
+    }))
   }
 
   /** Restore a snapshot taken by {@link snapshot}. */
   restore(snapshot: Readonly<Record<string, BrakeState>>): void {
     for (const [tool, state] of Object.entries(snapshot)) {
-      this.states.set(tool, { ...state })
+      if (this.states.size >= 1024 || this.states.has(tool) || !state || !Number.isSafeInteger(state.failures) ||
+        state.failures < 0 || (state.openedAt !== null && (!Number.isSafeInteger(state.openedAt) || state.openedAt > Date.now()))) continue
+      const restored: BrakeState = { failures: state.failures, openedAt: state.openedAt, probeInFlight: false }
+      if (Array.isArray(state.window) && this.config.windowSize) restored.window = state.window.slice(-this.config.windowSize).map(Boolean)
+      if (state.backoff && Number.isInteger(state.backoff)) restored.backoff = Math.max(1, Math.min(this.config.maxBackoff ?? 1, state.backoff))
+      if (typeof state.lastError?.code === 'string') restored.lastError = { code: state.lastError.code.slice(0, 64) }
+      this.states.set(tool, restored)
     }
   }
 
   /** Test/report hook: tools currently braking. */
   openTools(now: number = Date.now()): string[] {
-    const open: string[] = []
-    for (const [tool, state] of this.states) {
-      if (state.openedAt !== null && now - state.openedAt < this.cooldownMs()) open.push(tool)
-    }
-    return open
+    return this.mode === 'brake' ? this.cooldowns(now).map(row => row.key) : []
+  }
+
+  cooldowns(now = Date.now()) {
+    return [...this.states].flatMap(([key, state]) => {
+      if (state.openedAt === null) return []
+      const until = state.openedAt + this.cooldownMs() * (state.backoff ?? 1)
+      return until > now || state.probeInFlight ? [{ key, until, probe: state.probeInFlight, mode: this.mode }] : []
+    })
   }
 }
 
@@ -207,37 +254,33 @@ export function suggestionFor(code: string | undefined): string {
 }
 
 /**
- * Wire the brake into the two host waterfalls.
+ * Gate dispatch and observe only the final, frozen result.
  *
  * `tools/pre-execute` denies with a structured reason (the model reads it and
- * moves on, the turn continues) and `tools/post-execute` does the accounting.
+ * moves on, the turn continues) and `tools/result` does the accounting.
  * Every listener body is guarded: an exception inside a monitor must never
  * become a tool failure.
  */
-export function installFailureBrake(host: KeelwatchHost, config: FailureBrakeConfig): FailureBrake {
-  const brake = new FailureBrake(config)
+export function installFailureBrake(host: KeelwatchHost, config: FailureBrakeConfig, change?: (tool: string, action: string) => void): FailureBrake {
+  const brake = new FailureBrake(config, change)
+  const key = (exec: ToolExecutionLike) => {
+    const id = exec.agent?.session?.id ?? exec.agent?.id
+    return id ? `${sessionKey(id)}:${exec.name}` : exec.name
+  }
 
-  host.on('tools/post-execute', async (exec: ToolExecutionLike, result: PostToolResultLike, next: () => Promise<unknown>) => {
-    const decision = await next()
+  host.on('tools/result', (exec: ToolExecutionLike, result: PostToolResultLike) => {
     try {
-      const info = (result as { error?: { info?: { code?: string }; message?: string } }).error
-      const detail =
-        info === undefined
-          ? undefined
-          : {
-              ...(typeof info.info?.code === 'string' ? { code: info.info.code } : {}),
-              ...(typeof info.message === 'string' ? { message: info.message.slice(0, 200) } : {}),
-            }
-      brake.observe(exec.name, isCountableFailure(result), Date.now(), detail)
+      const code = result.error?.info?.code
+      if (typeof result.isError === 'boolean') brake.observe(exec.name, result.isError, Date.now(),
+        { code: typeof code === 'string' && /^[A-Z0-9_:-]{1,64}$/.test(code) ? code : undefined }, key(exec), exec.callId)
     } catch (error) {
-      host.logger?.warn(`keelwatch: post-execute accounting failed: ${error instanceof Error ? error.message : String(error)}`)
+      host.logger?.warn(`keelwatch: result accounting failed: ${error instanceof Error ? error.message : String(error)}`)
     }
-    return decision
   })
 
   host.on('tools/pre-execute', async (exec: ToolExecutionLike, next: () => Promise<unknown>) => {
     try {
-      const verdict = brake.check(exec.name)
+      const verdict = brake.check(exec.name, Date.now(), key(exec), exec.callId)
       if (verdict.deny) {
         host.logger?.warn(`keelwatch: braked ${exec.name} (cooldown active)`)
         return {

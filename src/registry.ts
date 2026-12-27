@@ -65,8 +65,9 @@ function compareVersionsDesc(a: string, b: string): number {
  */
 export async function lookupPackage(name: string, options: LookupOptions = {}): Promise<PackageFacts> {
   const ttl = options.ttlMs ?? DEFAULT_TTL_MS
-  const cached = cache.get(name)
-  if (cached !== undefined && Date.now() - cached.fetchedAt < ttl) return cached
+  const key = `${registryBase(options.registryUrl)}:${name}`
+  const cached = cache.get(key)
+  if (cached !== undefined && Date.now() - cached.fetchedAt < (cached.status === 'ok' ? ttl : Math.min(ttl, 30_000))) return cached
 
   const url = `${registryBase(options.registryUrl)}/${name.replace('/', '%2F')}`
   const timeoutMs = options.timeoutMs ?? 8000
@@ -99,7 +100,8 @@ export async function lookupPackage(name: string, options: LookupOptions = {}): 
     }
   }
 
-  cache.set(name, result)
+  if (cache.size >= 256) cache.delete(cache.keys().next().value!)
+  cache.set(key, result)
   return result
 }
 

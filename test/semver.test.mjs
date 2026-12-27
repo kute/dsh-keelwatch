@@ -76,13 +76,15 @@ test('prerelease ranges match the host includePrerelease semantics', () => {
   assert.equal(satisfies(rc5, '>=0.2.0-rc.1 <0.3.0-0'), true)
 })
 
-test('package engines.dsh admits the running 0.3 line and stops before 0.4', () => {
+test('package engines.dsh admits supported 0.3 and 0.4 releases and stops before 0.5', () => {
   const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
   const range = manifest.engines.dsh
-  assert.equal(range, '>=0.3.0-rc.2 <0.4.0-0')
+  assert.equal(range, '>=0.3.0-rc.2 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0')
   assert.equal(satisfies(parseVersion('0.3.0-rc.2'), range), true)
   assert.equal(satisfies(parseVersion('0.3.0'), range), true)
   assert.equal(satisfies(parseVersion('0.3.9'), range), true)
-  assert.equal(satisfies(parseVersion('0.4.0-rc.1'), range), false)
+  assert.equal(satisfies(parseVersion('0.4.0-rc.1'), range), true)
+  assert.equal(satisfies(parseVersion('0.4.0-alpha.2'), range), false)
+  assert.equal(satisfies(parseVersion('0.5.0-rc.1'), range), false)
   assert.equal(satisfies(parseVersion('0.2.2-rc.1'), range), false)
 })

@@ -1,28 +1,24 @@
 /**
  * dsh-keelwatch — the operations layer for a DSH plugin ecosystem.
  *
- * Three jobs, all of them *after* installation: watch what installed bundles
- * declare against what upstream published (Drift Radar), stop a repeatedly
- * failing tool from being retried into a token fire (Failure Brake), and record
- * where tool time actually goes (Cost Attribution).
- *
- * Deliberately absent: timeouts (the host's `tool-call-timeout-policy` owns
- * them), repeat-call reminders (the host's `repeat-tool-reminder` owns them),
- * and any independent web UI.
+ * Runtime observations are profile-local; the offline CLI reads the same format.
  */
 import type { Context } from '@deepseek-ai/cordis'
 import { normalizeConfig, type Config as ConfigShape } from './config.js'
 import { registerConfigApi } from './config-api.js'
 import { registerDashboard } from './dashboard.js'
 import { installCostAttribution, type CostLedger } from './cost-attribution.js'
-import { resolveDshHome, startDriftRadar } from './drift-radar.js'
+import { driftCache, startDriftRadar } from './drift-radar.js'
+import { join } from 'node:path'
+import { Recorder } from './continuity.js'
+import { profileOf } from './profile.js'
 import { installFailureBrake, type BrakeState, type FailureBrake } from './failure-brake.js'
-import type { KeelwatchHost } from './host.js'
-import { HistoryLog, historyPath } from './history.js'
+import { timers, type KeelwatchHost } from './host.js'
+import { HistoryLog } from './history.js'
 import { readHealth } from './plugin-health.js'
 import { registerReportTool } from './report-tool.js'
 import { TokenAttribution } from './token-attribution.js'
-import { readJsonFile, stateFilePath, writeJsonAtomic } from './state-store.js'
+import { readJsonFile, writeJsonAtomic } from './state-store.js'
 
 /** Cordis row name; short because it prefixes every log line. */
 export const name = 'keelwatch'
@@ -33,16 +29,16 @@ export const name = 'keelwatch'
  * `tools` is declared statically rather than reached through `ctx.inject` or
  * `ctx.get`: reading an un-injected service off a Cordis context throws
  * `cannot get property "tools" without inject`, and that throw silently cost
- * this plugin its only tool. Both services exist in every profile that can run
- * a tool at all.
+ * this plugin its only tool. Timer names differ between host versions.
  */
-export const inject = ['timer', 'tools']
+export const inject = ['tools']
 
 export { Config } from './config.js'
 export type { Config as KeelwatchConfig } from './config.js'
 
 interface PersistedBrake {
-  readonly version: 1
+  readonly version: 2
+  readonly mode: string
   readonly savedAt: number
   readonly tools: Record<string, BrakeState>
 }
@@ -58,20 +54,22 @@ const SAVE_INTERVAL_MS = 30_000
  */
 function wirePersistence(host: KeelwatchHost, brake: FailureBrake, path: string): void {
   let savedRevision = 0
+  let pending = Promise.resolve()
 
-  const save = (): void => {
+  const save = () => {
     const revision = brake.getRevision()
-    if (revision === savedRevision) return
-    savedRevision = revision
-    const payload: PersistedBrake = { version: 1, savedAt: Date.now(), tools: brake.snapshot() }
-    void writeJsonAtomic(path, payload)
+    if (revision === savedRevision) return pending
+    const payload: PersistedBrake = { version: 2, mode: brake.mode, savedAt: Date.now(), tools: brake.snapshot() }
+    return pending = pending.then(async () => {
+      if (await writeJsonAtomic(path, payload)) savedRevision = revision
+    }).catch(() => {})
   }
 
   void readJsonFile<PersistedBrake>(path).then((state) => {
-    if (state === null || state.version !== 1) return
+    if (state?.version !== 2 || state.mode !== brake.mode || !Number.isFinite(state.savedAt) ||
+      Date.now() - state.savedAt > 86400000 || state.savedAt > Date.now()) return
     try {
       brake.restore(state.tools)
-      savedRevision = brake.getRevision()
       const open = brake.openTools()
       if (open.length > 0) host.logger?.warn(`keelwatch: restored brake state, still braking ${open.join(', ')}`)
     } catch (error) {
@@ -79,7 +77,7 @@ function wirePersistence(host: KeelwatchHost, brake: FailureBrake, path: string)
     }
   })
 
-  host.timer?.interval?.(save, SAVE_INTERVAL_MS)
+  timers(host).interval(save, SAVE_INTERVAL_MS)
   // Final flush on unload; the disposer runs before the fiber's other resources
   // are released, so the timer and the disk write still work here.
   host.effect?.(() => () => save())
@@ -95,8 +93,31 @@ function wirePersistence(host: KeelwatchHost, brake: FailureBrake, path: string)
 export function apply(ctx: Context, config: ConfigShape): void {
   const host = ctx as unknown as KeelwatchHost
   const normalized = normalizeConfig(config)
-  const dshHome = resolveDshHome()
-  const history = new HistoryLog(historyPath(dshHome), normalized.costAttribution.retentionDays)
+  const scope = profileOf(host)
+  const history = new HistoryLog(join(scope.dir, 'history.jsonl'), normalized.costAttribution.retentionDays)
+  const timer = timers(host)
+  const radar = driftCache(normalized.driftRadar, scope)
+  const recorder = normalized.costAttribution.captureRuntime && (normalized.costAttribution.enabled || normalized.driftRadar.enabled || normalized.dashboard.enabled)
+    ? new Recorder(host, scope.profile, scope.dshVersion, normalized.costAttribution, join(scope.dir, 'runtime.json')) : undefined
+  if (recorder) {
+    try {
+      let scheduled = false
+      recorder.install(() => {
+        radar.invalidate()
+        if (scheduled) return
+        scheduled = true
+        timer.timeout?.(() => {
+          scheduled = false
+          void recorder.refresh().catch(() => {})
+        }, 500)
+      })
+      timer.interval(() => void recorder.flush(), SAVE_INTERVAL_MS)
+      host.effect?.(() => () => recorder.flush())
+      if (!normalized.costAttribution.enabled) host.on('tools/result', (exec, result) => {
+        try { recorder.result(exec, result) } catch { /* optional */ }
+      })
+    } catch (error) { host.logger?.warn(`keelwatch: observation unavailable: ${describe(error)}`) }
+  }
   const injectService = (ctx as unknown as { inject?: (deps: string[], callback: (inner: unknown) => void) => unknown }).inject
 
   let brake: FailureBrake | undefined
@@ -107,6 +128,12 @@ export function apply(ctx: Context, config: ConfigShape): void {
     try {
       startDriftRadar(host, normalized.driftRadar, (report) => {
         const findings = report.findings.length
+        if (!findings && (!report.bundlesScanned || report.skipped.length)) {
+          void history.append({ kind: 'drift', level: 'info',
+            en: `Incomplete scan: ${report.bundlesScanned} packages, ${report.skipped.length} skipped.`,
+            zh: `扫描证据不足：${report.bundlesScanned} 个包，跳过 ${report.skipped.length} 项。` })
+          return
+        }
         const major = report.findings.filter((finding) => finding.level === 'major').length
         void history.append({
           kind: 'drift',
@@ -121,7 +148,7 @@ export function apply(ctx: Context, config: ConfigShape): void {
               : `依赖漂移扫描：${report.bundlesScanned} 个包中发现 ${findings} 处${major > 0 ? `，其中 ${major} 处为大版本` : ''}。`,
           detail: report.findings.map((finding) => `${finding.packageName}: ${finding.message}`).join('\n'),
         })
-      })
+      }, radar.scan)
     } catch (error) {
       host.logger?.warn(`keelwatch: drift radar disabled after load error: ${describe(error)}`)
     }
@@ -129,8 +156,12 @@ export function apply(ctx: Context, config: ConfigShape): void {
 
   if (normalized.failureBrake.enabled) {
     try {
-      brake = installFailureBrake(host, normalized.failureBrake)
-      wirePersistence(host, brake, stateFilePath(dshHome, 'brake.json'))
+      brake = installFailureBrake(host, normalized.failureBrake, (tool, action) => {
+        recorder?.record({ event: 'brake', target: tool, mode: action })
+        void history.append({ kind: 'brake', level: action === 'recovered' ? 'ok' : 'warn',
+          en: `${tool}: ${action}`, zh: `刹车策略 ${tool}: ${action}` })
+      })
+      wirePersistence(host, brake, join(scope.dir, 'brake.json'))
     } catch (error) {
       host.logger?.warn(`keelwatch: failure brake disabled after load error: ${describe(error)}`)
     }
@@ -138,7 +169,7 @@ export function apply(ctx: Context, config: ConfigShape): void {
 
   if (normalized.costAttribution.enabled) {
     try {
-      ledger = installCostAttribution(host, normalized.costAttribution)
+      ledger = installCostAttribution(host, normalized.costAttribution, recorder?.result.bind(recorder))
     } catch (error) {
       host.logger?.warn(`keelwatch: cost attribution disabled after load error: ${describe(error)}`)
     }
@@ -146,7 +177,7 @@ export function apply(ctx: Context, config: ConfigShape): void {
 
   if (normalized.costAttribution.enabled) {
     try {
-      const attribution = new TokenAttribution(host.logger)
+      const attribution = new TokenAttribution(host.logger, normalized.costAttribution.previews)
       // The append feed is fire-and-forget and observer failures are contained
       // by the host; the extra guard keeps a bug here from ever touching a turn.
       host.on('session/event', (session: unknown, event: unknown) => {
@@ -167,7 +198,7 @@ export function apply(ctx: Context, config: ConfigShape): void {
   // not a profile without a webserver.
   const mountConfigPage = (webServer?: unknown): void => {
     try {
-      registerConfigApi({ host, history, ...(webServer === undefined ? {} : { webServer }) })
+      registerConfigApi({ host, history, activeConfig: normalized, ...(webServer === undefined ? {} : { webServer }) })
     } catch (error) {
       host.logger?.warn(`keelwatch: config page disabled after load error: ${describe(error)}`)
     }
@@ -177,6 +208,7 @@ export function apply(ctx: Context, config: ConfigShape): void {
       try {
         registerDashboard({
           host,
+          recorder, scan: radar.scan,
           ...(webServer === undefined ? {} : { webServer }),
           ...(history === undefined ? {} : { history }),
           ...(brake === undefined ? {} : { brake }),
@@ -211,6 +243,7 @@ export function apply(ctx: Context, config: ConfigShape): void {
   // scan, so "checkIntervalHours" is the single answer to "how often does this
   // look at my plugins?".
   const checkBundles = (): void => {
+    void recorder?.refresh().catch(() => {})
     void readHealth(host)
       .then((health) => {
         if (!health.available) return
@@ -245,19 +278,19 @@ export function apply(ctx: Context, config: ConfigShape): void {
           zh: `插件包检查：${health.scanned} 个包里有 ${health.problems.length} 个加载失败（${health.problems
             .map((problem) => problem.bundle)
             .join('、')}）。`,
-          detail: health.problems.map((problem) => `${problem.bundle}: ${problem.detail}`).join('\n'),
         })
       })
       .catch(() => undefined)
   }
-  if (typeof host.timer?.timeout === 'function') host.timer.timeout(checkBundles, 5_000)
+  if (typeof timer.timeout === 'function') timer.timeout(checkBundles, 5_000)
   else checkBundles()
   if (normalized.driftRadar.enabled && normalized.driftRadar.checkIntervalHours > 0) {
-    host.timer?.interval?.(checkBundles, normalized.driftRadar.checkIntervalHours * 3_600_000)
+    timer.interval(checkBundles, normalized.driftRadar.checkIntervalHours * 3_600_000)
   }
 
   const reportDeps = {
     host,
+    recorder, scan: radar.scan, history,
     driftConfig: normalized.driftRadar,
     costConfig: normalized.costAttribution,
     ...(brake === undefined ? {} : { brake }),

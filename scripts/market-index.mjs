@@ -70,16 +70,16 @@ function buildIndex(manifest, timestamp, sourceKind, root) {
     format: 1,
     title: { en: 'keelwatch', zh: 'keelwatch' },
     description: {
-      en: 'Operations layer for a DSH plugin ecosystem: drift radar, failure brake, token attribution.',
-      zh: 'DSH 插件生态运维层：依赖漂移雷达、失败刹车、Token 归因。',
+      en: 'DSH plugin reliability and session continuity.',
+      zh: 'DSH 插件运行保障与会话连续性检查。',
     },
     plugins: [
       {
         name: manifest.name,
         title: { en: 'Keelwatch', zh: 'Keelwatch' },
         description: {
-          en: 'Watches dependency drift, brakes repeatedly failing tools, and attributes tokens and latency per source.',
-          zh: '看住依赖漂移、给反复失败的工具踩刹车、按来源归因 Token 与耗时。',
+          en: 'Track tool availability, diagnose incidents, rehearse upgrades and protect sessions from repeated failures.',
+          zh: '追踪工具可用性与成本，回溯故障、预演升级，按会话隔离连续失败。',
         },
         author: typeof manifest.author === 'string' ? manifest.author : undefined,
         ...(homepage === undefined ? {} : { homepage }),

@@ -77,6 +77,20 @@ test('validateSubmitted accepts a partial config and fills the gaps from default
 test('validateSubmitted rejects non-objects instead of writing a bad patch', () => {
   assert.equal(validateSubmitted('nope').ok, false)
   assert.equal(validateSubmitted(null).ok, false)
+  assert.equal(validateSubmitted([]).ok, false)
+})
+
+test('manual YAML shows the active settings read-only, including dashboard overrides', async t => {
+  const { path, cleanup } = tempPatch('- id: keelwatch\n  config:\n    dashboard:\n      enabled: true\n')
+  t.after(cleanup)
+  const { host, routes } = makeHost({ documentPath: path })
+  const activeConfig = effectiveConfig({ dashboard: { enabled: true } }, { dashboard: { refreshSeconds: 50 } })
+  registerConfigApi({ host, activeConfig })
+  const res = makeRes()
+  await routes[0].handler(makeReq(), res)
+  const result = JSON.parse(res.body)
+  assert.equal(result.editable, false)
+  assert.deepEqual(result.config.dashboard, { enabled: true, refreshSeconds: 50 })
 })
 
 test('effectiveConfig prefers the explicit layer over inherited values', () => {

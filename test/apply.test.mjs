@@ -1,9 +1,7 @@
 import { test } from 'node:test'
+import './isolated-home.mjs'
 import assert from 'node:assert/strict'
 import { apply, Config, inject, name } from '../lib/index.js'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 
 /** Minimal host: records registrations, never calls them unless a test does. */
 function makeHost() {
@@ -55,7 +53,7 @@ function baseConfig(overrides) {
 
 test('the module exports exactly the three faces a Cordis bundle needs', () => {
   assert.equal(name, 'keelwatch')
-  assert.deepEqual(inject, ['timer', 'tools'])
+  assert.deepEqual(inject, ['tools'])
   assert.equal(typeof Config, 'function')
   assert.equal(typeof apply, 'function')
 })
@@ -66,16 +64,17 @@ test('with everything disabled nothing is registered and nothing throws', () => 
   assert.deepEqual(events, [])
 })
 
-test('the brake registers both waterfalls and denies once tripped', async () => {
+test('the brake registers the final result observer and denies once tripped', async () => {
   const { host, events, listeners } = makeHost()
   apply(host, baseConfig({
     failureBrake: { ...baseConfig({}).failureBrake, enabled: true, action: 'brake', maxConsecutiveErrors: 2 },
   }))
 
-  assert.ok(events.includes('tools/post-execute'))
+  assert.ok(events.includes('tools/result'))
+  assert.ok(!events.includes('tools/post-execute'))
   assert.ok(events.includes('tools/pre-execute'))
 
-  const post = listeners.get('tools/post-execute')
+  const post = listeners.get('tools/result')
   const pre = listeners.get('tools/pre-execute')
   const exec = { name: 'bash' }
 
@@ -141,20 +140,10 @@ test('the report tool is registered through ctx.inject, not by assuming ctx.tool
 })
 
 test('the drift radar scans once at startup and schedules the configured period', () => {
-  const home = mkdtempSync(join(tmpdir(), 'keelwatch-apply-'))
-  const previous = process.env.DSH_HOME
-  process.env.DSH_HOME = home
-  try {
-    const { host, timers } = makeHost()
-    apply(host, baseConfig({
-      driftRadar: { ...baseConfig({}).driftRadar, enabled: true, checkIntervalHours: 6 },
-    }))
-    // One timer keeps the drift radar periodic, one keeps bundle health on the
-    // same period: `checkIntervalHours` answers "how often does this look?".
-    assert.equal(timers.filter((ms) => ms === 6 * 3_600_000).length, 2)
-  } finally {
-    if (previous === undefined) delete process.env.DSH_HOME
-    else process.env.DSH_HOME = previous
-    rmSync(home, { recursive: true, force: true })
-  }
+  const { host, timers } = makeHost()
+  apply(host, baseConfig({
+    driftRadar: { ...baseConfig({}).driftRadar, enabled: true, checkIntervalHours: 6 },
+  }))
+  // The radar and bundle checks run on the same schedule.
+  assert.equal(timers.filter((ms) => ms === 6 * 3_600_000).length, 2)
 })

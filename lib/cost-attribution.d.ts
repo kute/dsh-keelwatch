@@ -10,8 +10,9 @@
  * the hot path, where an extra serialization would be felt.
  */
 import type { CostAttributionConfig } from './config.js';
-import type { KeelwatchHost } from './host.js';
+import type { KeelwatchHost, PostToolResultLike, ToolExecutionLike } from './host.js';
 export interface ToolTiming {
+    readonly bundle?: string;
     readonly tool: string;
     readonly calls: number;
     readonly errors: number;
@@ -28,6 +29,8 @@ interface ToolAccumulator {
 }
 /** Bounded in-memory ledger; the ring buffer keeps p95 honest without growth. */
 export declare class CostLedger {
+    private readonly owners;
+    constructor(owners?: Record<string, string>);
     private readonly tools;
     record(tool: string, durationMs: number, isError: boolean): void;
     /** Top tools by total time, descending. */
@@ -41,7 +44,7 @@ export declare class CostLedger {
  * Errors inside the wrapper are swallowed on purpose: a monitor that can fail a
  * tool call is worse than no monitor.
  */
-export declare function installCostAttribution(host: KeelwatchHost, config: CostAttributionConfig): CostLedger;
+export declare function installCostAttribution(host: KeelwatchHost, config: CostAttributionConfig, onResult?: (exec: ToolExecutionLike, result: PostToolResultLike, ms?: number) => void): CostLedger;
 /** Markdown-free plain-text report, used by the tool and by startup logging. */
 export declare function formatTimingReport(ledger: CostLedger, limit: number): string;
 export {};

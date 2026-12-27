@@ -25,6 +25,7 @@ export interface BundleInfoLike {
   readonly availability?: unknown
   readonly installed?: unknown
   readonly error?: unknown
+  readonly rows?: { rowId: string; moduleName: string; entryId?: string }[]
 }
 
 export interface BundleProblem {
@@ -42,6 +43,7 @@ export interface HealthSnapshot {
 
 export interface PluginManagerLike {
   listBundles(): Promise<unknown>
+  listPlugins?(): Promise<{ entryId: string; moduleName: string; enabled: boolean; fiberPhase: string | null }[]>
   setBundleEnabled(name: string, enabled: boolean): Promise<unknown>
 }
 
@@ -169,7 +171,7 @@ export async function disableBundle(host: ManagerHost, name: string): Promise<Di
       restartRequired,
       message: restartRequired
         ? `disabled ${name}; the change takes effect at the next DSH start`
-        : `disabled ${name} (application: ${application})`,
+        : application === 'applied' ? `disabled ${name} (application: ${application})` : `disable not confirmed: ${name} (application: ${application})`,
     }
   } catch (error) {
     return { ok: false, restartRequired: false, message: `disabling ${name} failed: ${describeError(error)}` }

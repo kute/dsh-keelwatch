@@ -23,6 +23,11 @@ export interface BundleInfoLike {
     readonly availability?: unknown;
     readonly installed?: unknown;
     readonly error?: unknown;
+    readonly rows?: {
+        rowId: string;
+        moduleName: string;
+        entryId?: string;
+    }[];
 }
 export interface BundleProblem {
     readonly bundle: string;
@@ -37,6 +42,12 @@ export interface HealthSnapshot {
 }
 export interface PluginManagerLike {
     listBundles(): Promise<unknown>;
+    listPlugins?(): Promise<{
+        entryId: string;
+        moduleName: string;
+        enabled: boolean;
+        fiberPhase: string | null;
+    }[]>;
     setBundleEnabled(name: string, enabled: boolean): Promise<unknown>;
 }
 export interface ManagerHost {

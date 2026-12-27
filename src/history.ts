@@ -4,14 +4,15 @@
  * Until now a scan result existed only in the moment: a log line nobody reads
  * and a tool call the user has to think of making. "What did keelwatch find
  * yesterday?" had no answer. This module is that answer:
- * `$DSH_HOME/keelwatch/history.jsonl`, one JSON object per line, pruned by
+ * `$DSH_HOME/keelwatch/profiles/<profile>/history.jsonl`, one JSON object per line, pruned by
  * `retentionDays` and by a hard entry cap so the file cannot grow without bound.
  *
  * Every entry carries both readings, so the history renders in the same
  * bilingual shape as the report instead of needing a second translation pass at
  * display time.
  */
-import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readFile } from 'node:fs/promises'
+import { writeTextAtomic } from './state-store.js'
 import { dirname, join } from 'node:path'
 import { rm } from 'node:fs/promises'
 
@@ -33,7 +34,7 @@ export interface HistoryEntry {
 
 const DEFAULT_MAX_ENTRIES = 500
 
-/** `$DSH_HOME/keelwatch/history.jsonl`. */
+/** Legacy path for callers reading pre-2.0 history. */
 export function historyPath(dshHome: string): string {
   return join(dshHome, 'keelwatch', 'history.jsonl')
 }
@@ -46,6 +47,8 @@ export function historyPath(dshHome: string): string {
  * leave a truncated last line, which the parser drops.
  */
 export class HistoryLog {
+  private queue = Promise.resolve()
+  private writes = 0
   constructor(
     private readonly path: string,
     private readonly retentionDays: number,
@@ -53,11 +56,16 @@ export class HistoryLog {
   ) {}
 
   /** Record one detection. Never throws: history is an aid, not a dependency. */
-  async append(entry: Omit<HistoryEntry, 'at'> & { at?: number }): Promise<void> {
+  append(entry: Omit<HistoryEntry, 'at'> & { at?: number }): Promise<void> {
+    return this.queue = this.queue.then(() => this.appendOne(entry)).catch(() => {})
+  }
+
+  private async appendOne(entry: Omit<HistoryEntry, 'at'> & { at?: number }): Promise<void> {
     const line = JSON.stringify({ ...entry, at: entry.at ?? Date.now() })
     try {
       await mkdir(dirname(this.path), { recursive: true })
-      await appendFile(this.path, `${line}\n`, 'utf8')
+      await appendFile(this.path, `${line}\n`, { mode: 0o600 })
+      if (++this.writes % 50 === 0) await this.readNow(0)
     } catch {
       // A read-only home or a full disk must not break the scan that produced it.
     }
@@ -69,7 +77,13 @@ export class HistoryLog {
    * Expired entries are filtered out and compacted away in the same pass, so a
    * long-idle install self-heals on the first read.
    */
-  async read(limit = 20): Promise<HistoryEntry[]> {
+  read(limit = 20): Promise<HistoryEntry[]> {
+    const read = this.queue.then(() => this.readNow(limit))
+    this.queue = read.then(() => {}, () => {})
+    return read
+  }
+
+  private async readNow(limit: number): Promise<HistoryEntry[]> {
     let raw: string
     try {
       raw = await readFile(this.path, 'utf8')
@@ -83,7 +97,8 @@ export class HistoryLog {
       if (line.trim() === '') continue
       try {
         const parsed = JSON.parse(line) as HistoryEntry
-        if (typeof parsed.at !== 'number' || parsed.at < cutoff) continue
+        if (!Number.isSafeInteger(parsed.at) || parsed.at < cutoff || parsed.at > Date.now() + 86400000) continue
+        if (!['ok','info','warn','error'].includes(parsed.level) || typeof parsed.en !== 'string' || typeof parsed.zh !== 'string') continue
         entries.push(parsed)
       } catch {
         // Truncated or hand-edited line: drop it, keep the rest.
@@ -103,7 +118,7 @@ export class HistoryLog {
         await rm(this.path, { force: true })
         return
       }
-      await writeFile(this.path, `${entries.map((entry) => JSON.stringify(entry)).join('\n')}\n`, 'utf8')
+      await writeTextAtomic(this.path, `${entries.map((entry) => JSON.stringify(entry)).join('\n')}\n`)
     } catch {
       // Compaction is best effort; the next read retries it.
     }

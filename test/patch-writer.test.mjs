@@ -33,8 +33,18 @@ test('an empty profile patch becomes a managed block', async () => {
 test('a patch commented but empty also becomes a managed block', async () => {
   const { path, cleanup } = tempPatch('# comment only\n')
   await writeRowConfig(path, CONFIG)
+  assert.ok(readFileSync(path, 'utf8').startsWith('# comment only\n'))
   assert.deepEqual((await readRowConfig(path)).config, CONFIG)
   cleanup()
+})
+
+test('only the top-level row config is managed and CRLF survives the update', async t => {
+  const { path, cleanup } = tempPatch('- id: keelwatch\r\n  nested:\r\n    config: {"x":1}\r\n')
+  t.after(cleanup)
+  assert.equal((await readRowConfig(path)).config, null)
+  await writeRowConfig(path, { enabled: true })
+  assert.equal(readFileSync(path, 'utf8'), '- id: keelwatch\r\n  config: {"enabled":true}\r\n  nested:\r\n    config: {"x":1}\r\n')
+  assert.equal((await readRowConfig(path)).config.enabled, true)
 })
 
 test('an unrelated patch keeps every other byte and gains one row', async () => {

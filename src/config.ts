@@ -28,6 +28,10 @@ export interface DriftRadarConfig {
 }
 
 export interface FailureBrakeConfig {
+  windowSize: number
+  failurePercent: number
+  maxBackoff: number
+  thresholds: Record<string, number>
   /** Master switch; off means no accounting at all. */
   enabled: boolean
   /** `log` records and warns, `brake` denies calls once the state machine opens. */
@@ -45,6 +49,8 @@ export interface FailureBrakeConfig {
 }
 
 export interface CostAttributionConfig {
+  previews: boolean
+  captureRuntime: boolean
   /** Master switch. */
   enabled: boolean
   /** Days of local JSONL records to keep. */
@@ -85,6 +91,10 @@ export const Config: z<Config> = z.object({
     .description('Dependency drift scanning across installed bundles.'),
   failureBrake: z
     .object({
+      windowSize: z.number().default(0),
+      failurePercent: z.number().default(80),
+      maxBackoff: z.number().default(1),
+      thresholds: z.dict(Number).default({}),
       enabled: z.boolean().default(false),
       action: brakeActionSchema.default('log'),
       maxConsecutiveErrors: z.number().default(5),
@@ -96,6 +106,8 @@ export const Config: z<Config> = z.object({
     .description('Consecutive-failure brake for tool calls.'),
   costAttribution: z
     .object({
+      previews: z.boolean().default(false),
+      captureRuntime: z.boolean().default(true),
       enabled: z.boolean().default(true),
       retentionDays: z.number().default(7),
       toolToBundle: z.dict(String).default({}),
@@ -120,6 +132,7 @@ export const DEFAULTS: Config = {
     requestTimeoutMs: 8000,
   },
   failureBrake: {
+    windowSize: 0, failurePercent: 80, maxBackoff: 1, thresholds: {},
     enabled: false,
     action: 'log',
     maxConsecutiveErrors: 5,
@@ -129,6 +142,8 @@ export const DEFAULTS: Config = {
     neverBrake: ['ask_user_question'],
   },
   costAttribution: {
+    previews: false,
+    captureRuntime: true,
     enabled: true,
     retentionDays: 7,
     toolToBundle: {},
@@ -155,10 +170,10 @@ function clampNumber(value: number, low: number, high: number, fallback: number)
 export function normalizeConfig(config: Config): Config {
   // A host normally fills every group from the schema, but a profile patch can
   // hand over a partial object; normalisation must not throw on that.
-  const brake = config.failureBrake ?? DEFAULTS.failureBrake
-  const drift = config.driftRadar ?? DEFAULTS.driftRadar
-  const cost = config.costAttribution ?? DEFAULTS.costAttribution
-  const dashboard = config.dashboard ?? DEFAULTS.dashboard
+  const brake = { ...DEFAULTS.failureBrake, ...config.failureBrake }
+  const drift = { ...DEFAULTS.driftRadar, ...config.driftRadar }
+  const cost = { ...DEFAULTS.costAttribution, ...config.costAttribution }
+  const dashboard = { ...DEFAULTS.dashboard, ...config.dashboard }
   return {
     driftRadar: {
       ...drift,
@@ -167,6 +182,10 @@ export function normalizeConfig(config: Config): Config {
     },
     failureBrake: {
       ...brake,
+      windowSize: brake.windowSize ? clampNumber(brake.windowSize, 5, 200, 0) : 0,
+      failurePercent: clampNumber(brake.failurePercent, 10, 100, 80),
+      maxBackoff: clampNumber(brake.maxBackoff, 1, 32, 1),
+      thresholds: Object.fromEntries(Object.entries(brake.thresholds).map(([k, n]) => [k, clampNumber(n, 2, 100, 5)])),
       maxConsecutiveErrors: clampNumber(brake.maxConsecutiveErrors, 2, 100, DEFAULTS.failureBrake.maxConsecutiveErrors),
       cooldownMinutes: clampNumber(brake.cooldownMinutes, 1, 1440, DEFAULTS.failureBrake.cooldownMinutes),
     },

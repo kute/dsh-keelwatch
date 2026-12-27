@@ -1,9 +1,10 @@
 import type { DriftRadarConfig } from './config.js';
-import type { KeelwatchHost } from './host.js';
+import { type KeelwatchHost } from './host.js';
 import { lookupPackage } from './registry.js';
 import { type DriftLevel } from './semver.js';
 export type FindingKind = 'engine-incompatible' | 'dependency-drift' | 'peer-mismatch';
 export interface DriftFinding {
+    readonly dependency?: string;
     readonly packageName: string;
     readonly kind: FindingKind;
     readonly level: DriftLevel;
@@ -31,6 +32,10 @@ export interface DriftReport {
     }[];
 }
 export interface BundleManifest {
+    readonly profile: string;
+    readonly patch?: string;
+    readonly entry?: string;
+    readonly enginesNode?: string;
     readonly name: string;
     readonly version: string;
     readonly directory: string;
@@ -50,23 +55,12 @@ export declare function resolveDshHome(env?: NodeJS.ProcessEnv): string;
  * package itself is not reachable from the profile.
  */
 export declare function runningDshVersion(): string | null;
-/**
- * Every package installed into any profile, deduplicated by name.
- *
- * Scanning all profiles rather than the "current" one is deliberate: the
- * launcher does not expose the active profile name to plugins, and a stale
- * profile still predicts the next broken startup.
- */
-export declare function collectInstalledBundles(dshHome: string): Promise<BundleManifest[]>;
-/**
- * One-line remedy for a finding.
- *
- * For a drifted dependency the safe target is the lowest version the bundle's own
- * declaration admits — pinning there keeps the package on the combination it was
- * tested with, without guessing at an upgrade.
- */
-export declare function suggestionForFinding(finding: Pick<DriftFinding, 'kind' | 'declared' | 'latest' | 'packageName'>): string;
+export declare function readManifest(directory: string, profile?: string): Promise<BundleManifest | null>;
+/** Keep copies from different profiles separate. */
+export declare function collectInstalledBundles(dshHome: string, selected?: string, unreadable?: string[]): Promise<BundleManifest[]>;
+export declare function suggestionForFinding(finding: Pick<DriftFinding, 'kind' | 'declared' | 'latest' | 'packageName' | 'dependency'>): string;
 export interface ScanOptions {
+    readonly profile?: string;
     readonly dshHome?: string;
     readonly dshVersion?: string | null;
     /** Injected for tests; defaults to the real registry lookup. */
@@ -88,4 +82,9 @@ export declare function summarize(report: DriftReport): string;
  * `@deepseek-ai/cordis-plugin-timer`) so the interval dies with the fiber; a
  * bare `setInterval` would keep the process awake after unload.
  */
-export declare function startDriftRadar(host: KeelwatchHost, config: DriftRadarConfig, onReport?: (report: DriftReport) => void): void;
+export declare function startDriftRadar(host: KeelwatchHost, config: DriftRadarConfig, onReport?: (report: DriftReport) => void, scan?: () => Promise<DriftReport>): void;
+/** One shared scan for the timer, report and dashboard. Invalidate on profile changes. */
+export declare function driftCache(config: DriftRadarConfig, options: ScanOptions): {
+    scan: () => Promise<DriftReport>;
+    invalidate(): void;
+};

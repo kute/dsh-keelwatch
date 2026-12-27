@@ -74,8 +74,9 @@ export declare function previewOf(event: SessionEventLike): string;
  */
 export declare class TokenAttribution {
     private readonly logger?;
+    private readonly previews;
     private readonly tracked;
-    constructor(logger?: WarnSink | undefined);
+    constructor(logger?: WarnSink | undefined, previews?: boolean);
     /** Record one committed event. Errors are contained by the caller's guard. */
     observe(session: unknown, event: SessionEventLike): void;
     /** Measured usage for every tracked session, newest first. */

@@ -12,7 +12,7 @@ export interface HistoryEntry {
     /** Optional raw detail (package names, error codes). */
     readonly detail?: string;
 }
-/** `$DSH_HOME/keelwatch/history.jsonl`. */
+/** Legacy path for callers reading pre-2.0 history. */
 export declare function historyPath(dshHome: string): string;
 /**
  * Append-only log with lazy compaction.
@@ -25,11 +25,14 @@ export declare class HistoryLog {
     private readonly path;
     private readonly retentionDays;
     private readonly maxEntries;
+    private queue;
+    private writes;
     constructor(path: string, retentionDays: number, maxEntries?: number);
     /** Record one detection. Never throws: history is an aid, not a dependency. */
     append(entry: Omit<HistoryEntry, 'at'> & {
         at?: number;
     }): Promise<void>;
+    private appendOne;
     /**
      * Read the newest entries, newest first.
      *
@@ -37,6 +40,7 @@ export declare class HistoryLog {
      * long-idle install self-heals on the first read.
      */
     read(limit?: number): Promise<HistoryEntry[]>;
+    private readNow;
     private compact;
 }
 /** Render one entry as the single bilingual line the UI shows. */

@@ -9,17 +9,17 @@
 import { readFile, readdir } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { DriftRadarConfig } from './config.js'
-import type { KeelwatchHost } from './host.js'
+import { timers, type KeelwatchHost } from './host.js'
 import { matchesPattern } from './patterns.js'
-import { minimumVersion } from './semver.js'
 import { lookupPackage } from './registry.js'
 import { checkEngine, classifyDrift, type DriftLevel } from './semver.js'
 
 export type FindingKind = 'engine-incompatible' | 'dependency-drift' | 'peer-mismatch'
 
 export interface DriftFinding {
+  readonly dependency?: string
   readonly packageName: string
   readonly kind: FindingKind
   readonly level: DriftLevel
@@ -46,6 +46,10 @@ export interface DriftReport {
 }
 
 export interface BundleManifest {
+  readonly profile: string
+  readonly patch?: string
+  readonly entry?: string
+  readonly enginesNode?: string
   readonly name: string
   readonly version: string
   readonly directory: string
@@ -75,6 +79,13 @@ export function runningDshVersion(): string | null {
   if (fromEnv !== undefined && fromEnv.trim() !== '') return fromEnv.trim()
 
   const require = createRequire(import.meta.url)
+  // DSH 0.3 launches the CLI without profileContext.runtimeVersion.
+  if (process.argv[1]) {
+    try {
+      const launcher = require(join(dirname(process.argv[1]), '..', 'package.json'))
+      if (launcher.name === '@deepseek-ai/dsh' && typeof launcher.version === 'string') return launcher.version
+    } catch { /* not a packaged CLI */ }
+  }
   for (const candidate of ['@deepseek-ai/dsh/package.json', '@deepseek-ai/dsh-tools/package.json']) {
     try {
       const manifest = require(candidate) as { version?: unknown }
@@ -86,7 +97,7 @@ export function runningDshVersion(): string | null {
   return null
 }
 
-async function readManifest(directory: string): Promise<BundleManifest | null> {
+export async function readManifest(directory: string, profile = ''): Promise<BundleManifest | null> {
   try {
     const raw = await readFile(join(directory, 'package.json'), 'utf8')
     const parsed = JSON.parse(raw) as Record<string, unknown>
@@ -106,7 +117,10 @@ async function readManifest(directory: string): Promise<BundleManifest | null> {
       }
       return result
     }
+    const patch = asRecord(bundle).patch
     return {
+      profile, patch, entry: typeof parsed.main === 'string' ? parsed.main : undefined,
+      enginesNode: asRecord(engines).node,
       name,
       version,
       directory,
@@ -145,54 +159,34 @@ async function listPackageDirectories(nodeModules: string): Promise<string[]> {
   return directories
 }
 
-/**
- * Every package installed into any profile, deduplicated by name.
- *
- * Scanning all profiles rather than the "current" one is deliberate: the
- * launcher does not expose the active profile name to plugins, and a stale
- * profile still predicts the next broken startup.
- */
-export async function collectInstalledBundles(dshHome: string): Promise<BundleManifest[]> {
+/** Keep copies from different profiles separate. */
+export async function collectInstalledBundles(dshHome: string, selected?: string, unreadable?: string[]): Promise<BundleManifest[]> {
   const profilesDirectory = join(dshHome, 'profiles')
   let profiles: string[]
   try {
-    profiles = await readdir(profilesDirectory)
+    profiles = selected === undefined ? await readdir(profilesDirectory) : [selected]
   } catch {
     return []
   }
 
-  const byName = new Map<string, BundleManifest>()
+  const found: BundleManifest[] = []
   for (const profile of profiles) {
     const directories = await listPackageDirectories(join(profilesDirectory, profile, 'node_modules'))
     for (const directory of directories) {
-      const manifest = await readManifest(directory)
+      const manifest = await readManifest(directory, profile)
+      if (!manifest) unreadable?.push(directory.split('node_modules/').pop() ?? profile)
       if (manifest === null) continue
-      const existing = byName.get(manifest.name)
-      // Keep one row per package; a newer copy wins so the report does not
-      // grow with the number of profiles a user has accumulated.
-      if (existing === undefined || existing.version !== manifest.version) byName.set(manifest.name, manifest)
+      found.push(manifest)
     }
   }
-  return [...byName.values()].sort((left, right) => left.name.localeCompare(right.name))
+  return found.sort((a, b) => a.name.localeCompare(b.name))
 }
 
-/**
- * One-line remedy for a finding.
- *
- * For a drifted dependency the safe target is the lowest version the bundle's own
- * declaration admits — pinning there keeps the package on the combination it was
- * tested with, without guessing at an upgrade.
- */
-export function suggestionForFinding(finding: Pick<DriftFinding, 'kind' | 'declared' | 'latest' | 'packageName'>): string {
+export function suggestionForFinding(finding: Pick<DriftFinding, 'kind' | 'declared' | 'latest' | 'packageName' | 'dependency'>): string {
   if (finding.kind === 'engine-incompatible') {
     return `upgrade ${finding.packageName} to a version whose engines.dsh admits this DSH, or disable it (keelwatch_report action=disable bundle=${finding.packageName})`
   }
-  const pin = minimumVersion(finding.declared)
-  if (pin !== null) {
-    const pinned = `${pin.major}.${pin.minor}.${pin.patch}`
-    return `pin it back with a profile overrides entry: "@deepseek-ai/*": "${pinned}" (or upgrade ${finding.packageName} if it supports ${finding.latest ?? 'the newer release'})`
-  }
-  return `upgrade ${finding.packageName} so its declared range covers ${finding.latest ?? 'the current release'}`
+  return `check the resolved ${finding.dependency ?? 'dependency'} against ${finding.declared}; verify before you upgrade ${finding.packageName}`
 }
 
 function isWhitelisted(name: string, whitelist: readonly string[]): boolean {
@@ -206,6 +200,7 @@ function severityOf(level: DriftLevel, alertLevel: DriftRadarConfig['alertLevel'
 }
 
 export interface ScanOptions {
+  readonly profile?: string
   readonly dshHome?: string
   readonly dshVersion?: string | null
   /** Injected for tests; defaults to the real registry lookup. */
@@ -222,10 +217,11 @@ export async function scanDrift(config: DriftRadarConfig, options: ScanOptions =
   const dshHome = options.dshHome ?? resolveDshHome()
   const dshVersion = options.dshVersion === undefined ? runningDshVersion() : options.dshVersion
   const lookup = options.lookup ?? lookupPackage
-  const bundles = await collectInstalledBundles(dshHome)
+  const unreadable: string[] = []
+  const bundles = config.enabled ? await collectInstalledBundles(dshHome, options.profile, unreadable) : []
 
   const findings: DriftFinding[] = []
-  const skipped: { packageName: string; reason: string }[] = []
+  const skipped = unreadable.map(packageName => ({ packageName, reason: 'manifest unreadable' }))
   let scanned = 0
   // One unreachable registry stops the rest of this scan: offline and
   // intranet-only machines would otherwise pay one timeout per dependency and
@@ -238,6 +234,19 @@ export async function scanDrift(config: DriftRadarConfig, options: ScanOptions =
       continue
     }
     scanned += 1
+    if (bundle.enginesDsh && !dshVersion) skipped.push({ packageName: bundle.name, reason: 'unknown DSH version' })
+    for (const [dependency, declared] of Object.entries(bundle.peerDependencies)) {
+      if (!/^@deepseek-ai\/[\w.-]+$/.test(dependency)) continue
+      const lockstep = /^@deepseek-ai\/dsh(?:-|$)/.test(dependency)
+      const resolved = await readManifest(join(bundle.directory, 'node_modules', dependency))
+      const actual = resolved?.version ?? bundles.find(b => b.name === dependency && b.profile === bundle.profile)?.version
+      const version = actual ?? (lockstep ? dshVersion : undefined)
+      if (!version && !lockstep) continue // host-supplied peer: no claim without a resolved version
+      const peer = checkEngine(declared, version ?? '')
+      if (peer.level === 'skipped') skipped.push({ packageName: bundle.name, reason: peer.reason })
+      if (peer.level === 'major') findings.push({ packageName: bundle.name, dependency, kind: 'peer-mismatch',
+        declared, level: 'major', message: `${dependency} ${declared} vs ${actual ? 'resolved' : 'inferred from DSH'} ${version}` })
+    }
 
     if (bundle.enginesDsh !== undefined && dshVersion !== null) {
       const engine = checkEngine(bundle.enginesDsh, dshVersion)
@@ -276,6 +285,7 @@ export async function scanDrift(config: DriftRadarConfig, options: ScanOptions =
       }
       if (!severityOf(drift.level, config.alertLevel)) continue
       const driftFinding: DriftFinding = {
+        dependency,
         packageName: bundle.name,
         kind: 'dependency-drift',
         level: drift.level,
@@ -293,6 +303,9 @@ export async function scanDrift(config: DriftRadarConfig, options: ScanOptions =
 /** Format a report as the log line the user actually reads. */
 export function summarize(report: DriftReport): string {
   const head = `keelwatch: drift scan over ${report.bundlesScanned} bundle(s)`
+  if (!report.bundlesScanned || report.skipped.length) {
+    if (!report.findings.length) return `${head}: incomplete (${report.skipped.length} skipped)`
+  }
   if (report.findings.length === 0) return `${head}: no findings`
   const lines = report.findings.map((finding) =>
     finding.suggestion === undefined ? `  - ${finding.message}` : `  - ${finding.message}\n    → ${finding.suggestion}`,
@@ -311,9 +324,10 @@ export function startDriftRadar(
   host: KeelwatchHost,
   config: DriftRadarConfig,
   onReport?: (report: DriftReport) => void,
+  scan: () => Promise<DriftReport> = () => scanDrift(config),
 ): void {
   const run = (): void => {
-    void scanDrift(config)
+    void scan()
       .then((report) => {
         if (report.findings.length > 0) host.logger?.warn(summarize(report))
         try {
@@ -328,7 +342,25 @@ export function startDriftRadar(
   }
 
   run()
-  if (config.checkIntervalHours > 0 && host.timer !== undefined) {
-    host.timer.interval(run, config.checkIntervalHours * 3_600_000)
+  if (config.checkIntervalHours > 0) {
+    timers(host).interval(run, config.checkIntervalHours * 3_600_000)
   }
+}
+
+/** One shared scan for the timer, report and dashboard. Invalidate on profile changes. */
+export function driftCache(config: DriftRadarConfig, options: ScanOptions) {
+  let current: Promise<DriftReport> | undefined
+  let until = 0
+  function scan() {
+    if (!current || Date.now() >= until) {
+      until = Infinity
+      const request = scanDrift(config, options)
+      current = request
+      request.then(report => {
+        if (request === current) until = Date.now() + (report.skipped.length ? 30_000 : 300_000)
+      }, () => { if (request === current) until = 0 })
+    }
+    return current
+  }
+  return { scan, invalidate() { until = 0 } }
 }

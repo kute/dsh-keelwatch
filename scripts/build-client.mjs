@@ -8,7 +8,7 @@
  * execute it against a stub loader and assert the two exports the Web client
  * requires (`apply`, `inject`).
  */
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
@@ -79,5 +79,6 @@ if (registrations.length !== 1) throw new Error('client registered an unexpected
 if (registrations[0].meta.key !== '@kutebai/dsh-keelwatch') throw new Error('client slot key must be the package name')
 
 await mkdir(dirname(target), { recursive: true })
+await chmod(join(root, 'lib/cli.js'), 0o755)
 await writeFile(target, code, 'utf8')
 console.log(`client: wrote ${target} (id ${id}, inject ${exports.inject.join(', ')}, slot ${registrations[0].meta.name})`)

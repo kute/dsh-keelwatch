@@ -134,7 +134,7 @@ interface TrackedSession {
 export class TokenAttribution {
   private readonly tracked = new Map<string, TrackedSession>()
 
-  constructor(private readonly logger?: WarnSink) {}
+  constructor(private readonly logger?: WarnSink, private readonly previews = false) {}
 
   /** Record one committed event. Errors are contained by the caller's guard. */
   observe(session: unknown, event: SessionEventLike): void {
@@ -142,7 +142,7 @@ export class TokenAttribution {
     if (id === null) return
     const kind = sourceKindOf(event)
     if (kind === null) return
-    const preview = previewOf(event)
+    const preview = this.previews ? previewOf(event) : ''
     const seq = event.seq
     if (typeof seq !== 'number') return
 
