@@ -1,6 +1,14 @@
-# dsh-keelwatch
+<!-- Keep these links. Translations will automatically update with the README. -->
+[Deutsch](https://zdoc.app/de/kute/dsh-keelwatch) | 
+[Español](https://zdoc.app/es/kute/dsh-keelwatch) | 
+[Français](https://zdoc.app/fr/kute/dsh-keelwatch) | 
+[日本語](https://zdoc.app/ja/kute/dsh-keelwatch) | 
+[한국어](https://zdoc.app/ko/kute/dsh-keelwatch) | 
+[Português](https://zdoc.app/pt/kute/dsh-keelwatch) | 
+[Русский](https://zdoc.app/ru/kute/dsh-keelwatch) | 
+[中文](https://zdoc.app/zh/kute/dsh-keelwatch)
 
-English | [中文](README.zh.md)
+# dsh-keelwatch
 
 ![dashboard](https://kute.github.io/dsh-keelwatch/images/dashboard.png)
 
