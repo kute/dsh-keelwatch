@@ -1,5 +1,3 @@
-# dsh-keelwatch
-
 <!-- Keep these links. Translations will automatically update with the README. -->
 [Deutsch](https://zdoc.app/de/kute/dsh-keelwatch) | 
 [Español](https://zdoc.app/es/kute/dsh-keelwatch) | 
@@ -9,6 +7,8 @@
 [Português](https://zdoc.app/pt/kute/dsh-keelwatch) | 
 [Русский](https://zdoc.app/ru/kute/dsh-keelwatch) | 
 [中文](https://zdoc.app/zh/kute/dsh-keelwatch)
+
+# dsh-keelwatch
 
 升级 DeepSeek Harness（DSH）前，怎样确认旧会话用过的工具还能用？Keelwatch 2.0 会记录成功调用过的工具，对比最新请求中的工具清单和参数结构。你也可以在独立环境里启动目标版本，先跑一次升级预演。
 
